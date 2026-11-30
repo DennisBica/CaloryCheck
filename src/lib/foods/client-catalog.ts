@@ -297,8 +297,11 @@ export function createClientCatalogController(
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'status') {
-      if (msg.state.status === 'ready' || msg.state.status === 'fallback') {
+      if (msg.state.status === 'ready') {
         clearInitWatchdog();
+      } else if (msg.state.status === 'fallback') {
+        clearInitWatchdog();
+        cleanupWorker();
       } else if (msg.state.status === 'syncing' && (msg.state.progressPct ?? 0) > 0) {
         armWatchdog(30_000, 'Offline catalog sync stalled; using fast server catalog.');
       }
@@ -489,6 +492,8 @@ export function createClientCatalogController(
       const initMsg: WorkerRequestMessage = { type: 'init', manifest };
       w.postMessage(initMsg);
     } catch (err) {
+      clearInitWatchdog();
+      cleanupWorker();
       setState({
         status: 'fallback',
         tier: manifest.tier,

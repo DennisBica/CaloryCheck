@@ -264,21 +264,25 @@ async function openCatalogPayloadStream(
       }
     },
     async pull(controller) {
-      if (reachedEof) return;
-      try {
-        const { value, done } = await sourceReader.read();
-        if (done) {
+      while (!reachedEof) {
+        try {
+          const { value, done } = await sourceReader.read();
+          if (done) {
+            reachedEof = true;
+            sourceReader.releaseLock();
+            controller.close();
+            return;
+          }
+          if (value && value.byteLength > 0) {
+            controller.enqueue(value);
+            return;
+          }
+        } catch (err) {
           reachedEof = true;
           sourceReader.releaseLock();
-          controller.close();
+          controller.error(err);
           return;
         }
-        if (value && value.byteLength > 0) {
-          controller.enqueue(value);
-        }
-      } catch (err) {
-        sourceReader.releaseLock();
-        controller.error(err);
       }
     },
     cancel(reason) {

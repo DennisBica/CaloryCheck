@@ -228,4 +228,18 @@ describe('public/sw.js (opencalory-v5)', () => {
     expect(v2?.body).toBe('network:https://opencalory.app/wasm/catalog-worker.js?v=new222');
     expect(harness.fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('precaches /wasm/catalog-worker.js and falls back to it when a cold-install ?v=<hash> worker fetch fails offline', async () => {
+    const harness = await loadServiceWorkerHarness();
+    await harness.dispatchLifecycle('install');
+
+    expect(harness.addedUrls).toContain('/wasm/catalog-worker.js');
+
+    // Simulate cold install where first worker request bypassed SW, then user goes offline and reloads
+    harness.fetchMock.mockRejectedValueOnce(new TypeError('Offline'));
+    const offlineWorker = await harness.dispatchFetch('/wasm/catalog-worker.js?v=coldhash999', {
+      destination: 'worker',
+    });
+    expect(offlineWorker?.body).toBe('precached:/wasm/catalog-worker.js');
+  });
 });

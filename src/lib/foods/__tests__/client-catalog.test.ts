@@ -331,6 +331,38 @@ describe('client-catalog (OPFS/quota safety, worker bridge, cancellation, fallba
       controller.dispose();
     });
 
+    it('terminates the worker when the worker emits status: fallback so OpfsSAHPool locks are released', async () => {
+      const worker = new MockCatalogWorker();
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockResolvedValue(
+          new Response(JSON.stringify(SAMPLE_MANIFEST), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        ),
+        storage: { getDirectory: vi.fn().mockResolvedValue(createMemoryOpfsDir().root) },
+        createWorker: () => worker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+
+      worker.emitMessage({
+        type: 'status',
+        state: {
+          status: 'fallback',
+          tier: SAMPLE_MANIFEST.tier,
+          foodCount: SAMPLE_MANIFEST.foodCount,
+          version: SAMPLE_MANIFEST.version,
+          reason: 'Catalog download failed',
+        },
+      });
+
+      expect(controller.getState().status).toBe('fallback');
+      expect(worker.terminated).toBe(true);
+      controller.dispose();
+    });
+
     it('boots the worker from OPFS-cached catalog-manifest.json on offline reload even when /api/foods/manifest fails and free quota < 2*rawBytes', async () => {
       const { root } = createMemoryOpfsDir({
         'catalog-manifest.json': JSON.stringify(SAMPLE_MANIFEST),
@@ -953,6 +985,39 @@ describe('client-catalog (OPFS/quota safety, worker bridge, cancellation, fallba
       const splitRes = await syncCatalogToOpfs({ opfsRoot: splitDir.root, fetchImpl: splitFetch });
       expect(splitRes.downloaded).toBe(true);
       expect(splitDir.files.get('food-catalog.db')).toEqual(fakeDbBytes);
+
+      // Case C: Zero-byte chunk mid-stream does NOT stall replayStream pull()
+      const zeroChunkDir = createMemoryOpfsDir();
+      const zeroChunkFetch = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/foods/manifest')) {
+          return new Response(JSON.stringify({ ...SAMPLE_MANIFEST, rawBytes: fakeDbBytes.byteLength }), {
+            status: 200,
+          });
+        }
+        let step = 0;
+        const parts = [gzipped.subarray(0, 4), new Uint8Array(0), gzipped.subarray(4)];
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (step >= parts.length) {
+                controller.close();
+                return;
+              }
+              controller.enqueue(parts[step++]);
+            },
+          }),
+          { status: 200 }
+        );
+      });
+
+      const zeroChunkRes = await Promise.race([
+        syncCatalogToOpfs({ opfsRoot: zeroChunkDir.root, fetchImpl: zeroChunkFetch }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Stream pull stalled on 0-byte chunk')), 1000)
+        ),
+      ]);
+      expect(zeroChunkRes.downloaded).toBe(true);
+      expect(zeroChunkDir.files.get('food-catalog.db')).toEqual(fakeDbBytes);
     });
 
     it('uses manifest.catalogUrl when provided instead of /api/foods/catalog', async () => {

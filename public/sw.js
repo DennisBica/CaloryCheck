@@ -12,6 +12,7 @@ const PRECACHE_ASSETS = [
   '/icons/icon-512.png',
   '/data/catalog-manifest.json',
   '/wasm/sqlite3.wasm',
+  '/wasm/catalog-worker.js',
 ];
 
 // Install: precache app shell and SQLite WASM binary (OPFS handles the 21MB catalog archive), immediately activate
@@ -86,20 +87,35 @@ self.addEventListener('fetch', (event) => {
   }
 
   // 2. WASM binaries and versioned/hashed Web Worker scripts: Cache-first (matched by full URL including
-  //    query/hash version so offline reloads boot the OPFS SQLite worker with zero network)
-  if (url.pathname.endsWith('.wasm') || event.request.destination === 'worker') {
+  //    query/hash version so online deploys never load stale code, with precached pathname fallback offline)
+  if (
+    url.pathname.endsWith('.wasm') ||
+    event.request.destination === 'worker' ||
+    url.pathname === '/wasm/catalog-worker.js'
+  ) {
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
         cache.match(event.request).then((cachedResponse) => {
           if (cachedResponse) {
             return cachedResponse;
           }
-          return fetch(event.request).then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
-              event.waitUntil(cache.put(event.request, networkResponse.clone()));
-            }
-            return networkResponse;
-          });
+          return fetch(event.request)
+            .then((networkResponse) => {
+              if (networkResponse && networkResponse.status === 200) {
+                event.waitUntil(
+                  cache.put(event.request, networkResponse.clone()).catch(() => undefined)
+                );
+              }
+              return networkResponse;
+            })
+            .catch(() =>
+              cache.match(url.pathname).then((fallbackResponse) => {
+                if (fallbackResponse) {
+                  return fallbackResponse;
+                }
+                throw new TypeError('Offline and resource not cached');
+              })
+            );
         })
       )
     );
