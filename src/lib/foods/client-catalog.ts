@@ -144,10 +144,17 @@ async function readCachedManifestFromOpfs(
   }
 }
 
-function createDefaultBrowserWorker(): WorkerLike {
-  return new Worker(new URL('./catalog-worker.ts', import.meta.url), {
-    type: 'module',
-  }) as unknown as WorkerLike;
+function createDefaultBrowserWorker(manifest?: CatalogManifest): WorkerLike {
+  // Load the esbuild-prebundled ESM worker directly from /wasm/catalog-worker.js.
+  // Next.js 16 Turbopack fails to bundle @sqlite.org/sqlite-wasm's internal dynamic
+  // `new Worker(new URL(proxyUri, import.meta.url))` in sqlite3-worker1.mjs.
+  const buildHash = process.env.NEXT_PUBLIC_CATALOG_WORKER_HASH?.trim();
+  const manifestHash = manifest?.sha256?.replace(/[^a-f0-9]/gi, '').slice(0, 12);
+  const version = buildHash || manifestHash;
+  const workerUrl = version
+    ? `/wasm/catalog-worker.js?v=${encodeURIComponent(version)}`
+    : '/wasm/catalog-worker.js';
+  return new Worker(workerUrl, { type: 'module' }) as unknown as WorkerLike;
 }
 
 export function createClientCatalogController(
@@ -470,8 +477,7 @@ export function createClientCatalogController(
 
     try {
       cleanupWorker();
-      const factory = deps.createWorker ?? createDefaultBrowserWorker;
-      const w = factory();
+      const w = deps.createWorker ? deps.createWorker() : createDefaultBrowserWorker(manifest);
       if (isStale()) {
         w.terminate();
         return;

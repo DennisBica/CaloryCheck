@@ -301,7 +301,9 @@ async function openCatalogPayloadStream(
     throw new Error('DecompressionStream is unavailable in this browser');
   }
 
-  return replayStream.pipeThrough(new DecompressionStream('gzip'));
+  return replayStream.pipeThrough(
+    new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>
+  );
 }
 
 /**

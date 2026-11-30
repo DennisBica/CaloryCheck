@@ -1,7 +1,25 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { NextConfig } from "next";
+
+function computeCatalogWorkerHash(): string {
+  const workerPath = path.join(process.cwd(), "public", "wasm", "catalog-worker.js");
+  try {
+    const bytes = fs.readFileSync(workerPath);
+    return crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+  } catch {
+    return "";
+  }
+}
+
+const catalogWorkerHash = computeCatalogWorkerHash();
 
 const nextConfig: NextConfig = {
   ...(process.env.DOCKER_BUILD === "1" ? { output: "standalone" as const } : {}),
+  env: {
+    ...(catalogWorkerHash ? { NEXT_PUBLIC_CATALOG_WORKER_HASH: catalogWorkerHash } : {}),
+  },
   experimental: {
     optimizePackageImports: ["lucide-react", "motion"],
   },

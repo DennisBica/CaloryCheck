@@ -15,6 +15,7 @@
 # next.js
 /.next/
 /out/
+/public/wasm/catalog-worker.js
 
 # production
 /build
