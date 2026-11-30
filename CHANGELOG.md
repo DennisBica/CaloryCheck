@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2.7] - 2026-12-01
+
+### Fixed
+- **Offline Food Catalog Worker Startup on Production & Vercel Builds ([#5](https://github.com/NathanP278/openCalory/issues/5))**:
+  - Replaced the `typeof window === 'undefined'` worker guard in `src/lib/foods/catalog-worker.ts` with a `DedicatedWorkerGlobalScope`/`WorkerGlobalScope` check so bundlers never dead-code-eliminate the worker runtime.
+  - Added a dedicated `esbuild` worker prebundle (`scripts/bundle-catalog-worker.mjs` → `/wasm/catalog-worker.js`) with content-hash cache busting (`NEXT_PUBLIC_CATALOG_WORKER_HASH`) and automated post-build verification (`scripts/verify-catalog-worker-build.mjs`), bypassing Next.js 16 Turbopack's dynamic URL failure inside `@sqlite.org/sqlite-wasm` (thanks to `@pyrater` for sharing `58e2e9a`!).
+- **Safari / iOS `< 26` OPFS Persistence**:
+  - Updated OPFS manifest and file writers in `catalog-worker.ts` to prefer `FileSystemFileHandle.createSyncAccessHandle()` (with guaranteed `close()` in `finally`) and fall back to `createWritable()`, fixing WebKit crashes on Safari/iOS 16–18.
+  - Added gzip magic-byte (`0x1f 0x8b`) stream auto-detection with 0-byte-chunk safety so proxy/CDN auto-decompression never double-gunzips or stalls downloads.
+- **Fallback Metadata, Worker Cleanup & Server Search Resilience**:
+  - Preserved catalog `tier`, `foodCount`, and `version` across worker fallback/timeout states, terminated timed-out and fallback workers cleanly to release `OpfsSAHPool` locks, and added a resettable `15s → 30s` stall watchdog.
+  - Wrapped `/api/foods/search` server catalog queries in `try/catch` so cold-start or disk errors degrade gracefully with HTTP 200 instead of returning 500.
+
+### Added
+- **True Zero-Network Offline Reload**:
+  - Added OPFS `catalog-manifest.json` fallback in `client-catalog.ts` (skipping the `2×` download-headroom quota gate when reopening an already-cached matching database) so offline PWA reloads boot directly into `Offline Ready (OPFS)`.
+- **Settings Retry Button**:
+  - Added a **Retry Offline Sync** button in Settings → Data & Theme → Food Database Catalog whenever the catalog is in `Server Fallback` mode.
+
+### Changed
+- **Static Edge CDN Delivery & Leaner Serverless Traces**:
+  - Extracted pure filesystem path resolution into `src/lib/foods/catalog-paths.ts` (zero `@libsql/client` imports), exposed `manifest.catalogUrl` (`/data/food-catalog.db.gz?v=<sha12>` for bundled deployments, `/api/foods/catalog` for custom `FOOD_CATALOG_DIR` overrides), and excluded both `@libsql/client` and the 21 MB `.db.gz` archive from `/api/foods/manifest`'s serverless trace.
+- **Service Worker `opencalory-v5`**:
+  - Removed the duplicate 21.15 MB `/data/food-catalog.db.gz` precache (evicting legacy `opencalory-v4` on activate to reclaim iOS origin storage quota), routed `.db.gz` Network-only, and precached `/wasm/sqlite3.wasm` and `/wasm/catalog-worker.js` Cache-first for offline reloads.
+
 ## [v0.2.6] - 2026-11-25
 
 ### Added
