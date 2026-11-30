@@ -303,6 +303,158 @@ describe('client-catalog (OPFS/quota safety, worker bridge, cancellation, fallba
   });
 
   describe('routing during syncing vs ready', () => {
+    it('preserves manifest metadata and terminates the worker when worker errors or times out', async () => {
+      const worker = new MockCatalogWorker();
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockResolvedValue(
+          new Response(JSON.stringify(SAMPLE_MANIFEST), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        ),
+        storage: { getDirectory: vi.fn().mockResolvedValue(createMemoryOpfsDir().root) },
+        createWorker: () => worker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+
+      worker.emitError('Offline worker initialization timed out; using fast server catalog.');
+      expect(controller.getState()).toMatchObject({
+        status: 'fallback',
+        tier: SAMPLE_MANIFEST.tier,
+        foodCount: SAMPLE_MANIFEST.foodCount,
+        version: SAMPLE_MANIFEST.version,
+        reason: 'Offline worker initialization timed out; using fast server catalog.',
+      });
+      expect(worker.terminated).toBe(true);
+      controller.dispose();
+    });
+
+    it('boots the worker from OPFS-cached catalog-manifest.json on offline reload even when /api/foods/manifest fails and free quota < 2*rawBytes', async () => {
+      const { root } = createMemoryOpfsDir({
+        'catalog-manifest.json': JSON.stringify(SAMPLE_MANIFEST),
+      });
+      const worker = new MockCatalogWorker();
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockRejectedValue(new TypeError('Failed to fetch')),
+        storage: {
+          getDirectory: vi.fn().mockResolvedValue(root),
+          estimate: vi.fn().mockResolvedValue({
+            quota: 100_000_000,
+            usage: 90_000_000, // 10 MB free < 2 * 12 MB rawBytes, but DB is already cached
+          }),
+        },
+        createWorker: () => worker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+      expect(worker.posted).toEqual([{ type: 'init', manifest: SAMPLE_MANIFEST }]);
+
+      worker.emitMessage({
+        type: 'status',
+        state: {
+          status: 'ready',
+          tier: SAMPLE_MANIFEST.tier,
+          foodCount: SAMPLE_MANIFEST.foodCount,
+          version: SAMPLE_MANIFEST.version,
+          progressPct: 100,
+        },
+      });
+      expect(controller.getState().status).toBe('ready');
+      controller.dispose();
+    });
+
+    it('falls back cleanly when offline and OPFS catalog-manifest.json contains corrupt JSON (Review Focus #2)', async () => {
+      const { root } = createMemoryOpfsDir({
+        'catalog-manifest.json': '{corrupt json',
+      });
+      const createWorker = vi.fn(() => new MockCatalogWorker());
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockRejectedValue(new TypeError('NetworkError')),
+        storage: { getDirectory: vi.fn().mockResolvedValue(root) },
+        createWorker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('fallback'));
+      expect(controller.getState().reason).toBeTruthy();
+      expect(createWorker).not.toHaveBeenCalled();
+      controller.dispose();
+    });
+
+    it('retry() restarts worker init from fallback, no-ops in ready/syncing, and prevents concurrent duplicate workers (Review Focus #3)', async () => {
+      const workers: MockCatalogWorker[] = [];
+      let resolveDeferredManifest: ((res: Response) => void) | null = null;
+      let fetchCall = 0;
+
+      const fetchMock = vi.fn().mockImplementation(() => {
+        fetchCall++;
+        if (fetchCall === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(SAMPLE_MANIFEST), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return new Promise<Response>((resolve) => {
+          resolveDeferredManifest = resolve;
+        });
+      });
+
+      const controller = createClientCatalogController({
+        fetchImpl: fetchMock,
+        storage: { getDirectory: vi.fn().mockResolvedValue(createMemoryOpfsDir().root) },
+        createWorker: () => {
+          const w = new MockCatalogWorker();
+          workers.push(w);
+          return w;
+        },
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+      expect(workers).toHaveLength(1);
+
+      // Fail worker 1 -> fallback
+      workers[0].emitError('Initial boot failed');
+      expect(controller.getState().status).toBe('fallback');
+      expect(workers[0].terminated).toBe(true);
+
+      // Rapid double-retry while manifest fetch is in flight -> second call cancels first
+      controller.retry();
+      const firstResolver = resolveDeferredManifest!;
+      controller.retry();
+      const secondResolver = resolveDeferredManifest!;
+
+      firstResolver(new Response(JSON.stringify(SAMPLE_MANIFEST), { status: 200 }));
+      secondResolver(new Response(JSON.stringify(SAMPLE_MANIFEST), { status: 200 }));
+
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+      // Only 1 new worker should be alive (no duplicate workers racing on SAHPool locks)
+      const activeWorkers = workers.filter((w) => !w.terminated);
+      expect(activeWorkers).toHaveLength(1);
+
+      // Transition to ready -> retry() must now no-op
+      activeWorkers[0].emitMessage({
+        type: 'status',
+        state: {
+          status: 'ready',
+          tier: SAMPLE_MANIFEST.tier,
+          foodCount: SAMPLE_MANIFEST.foodCount,
+          version: SAMPLE_MANIFEST.version,
+          progressPct: 100,
+        },
+      });
+      expect(controller.getState().status).toBe('ready');
+      const countBeforeReadyRetry = workers.length;
+      controller.retry();
+      expect(workers.length).toBe(countBeforeReadyRetry);
+      controller.dispose();
+    });
+
     it('routes search to /api/foods/search while syncing, then to OPFS worker once ready', async () => {
       const serverEgg = makeFood({ id: 'server:egg', name: 'Server Egg' });
       const opfsEgg = makeFood({ id: 'opfs:egg', name: 'OPFS Egg' });

@@ -5,11 +5,13 @@ import { db } from '@/lib/db/opencalory-db';
 import type { CatalogSyncState } from '@/lib/foods/client-catalog';
 
 const mockInitClientCatalog = vi.fn();
+const mockRetryClientCatalog = vi.fn();
 const mockGetCatalogSyncState = vi.fn<() => CatalogSyncState>();
 const listeners = new Set<(state: CatalogSyncState) => void>();
 
 vi.mock('@/lib/foods/client-catalog', () => ({
   initClientCatalog: () => mockInitClientCatalog(),
+  retryClientCatalog: () => mockRetryClientCatalog(),
   getCatalogSyncState: () => mockGetCatalogSyncState(),
   subscribeCatalogSync: (cb: (state: CatalogSyncState) => void) => {
     listeners.add(cb);
@@ -73,6 +75,29 @@ describe('FoodCatalogCard', () => {
     expect(screen.getByText('185,000')).toBeInTheDocument();
     expect(screen.getByText(/Server Fallback/i)).toBeInTheDocument();
     expect(screen.getByText(/OPFS is unavailable in private browsing\./i)).toBeInTheDocument();
+
+    const retryBtn = screen.getByRole('button', { name: /Retry Offline Sync/i });
+    fireEvent.click(retryBtn);
+    expect(mockRetryClientCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not render Retry Offline Sync button when ready or syncing', () => {
+    mockGetCatalogSyncState.mockReturnValue({
+      status: 'ready',
+      tier: 'core',
+      foodCount: 130362,
+    });
+    const { rerender } = render(<FoodCatalogCard />);
+    expect(screen.queryByRole('button', { name: /Retry Offline Sync/i })).not.toBeInTheDocument();
+
+    mockGetCatalogSyncState.mockReturnValue({
+      status: 'syncing',
+      tier: 'core',
+      foodCount: 130362,
+      progressPct: 30,
+    });
+    rerender(<FoodCatalogCard />);
+    expect(screen.queryByRole('button', { name: /Retry Offline Sync/i })).not.toBeInTheDocument();
   });
 
   it('renders Syncing status when catalog is downloading', () => {
