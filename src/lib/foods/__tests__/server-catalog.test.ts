@@ -377,6 +377,54 @@ describe('server-catalog', () => {
       expect(body.version).toBe(expected!.version);
       expect(body.sha256).toBe(expected!.sha256);
       expect(body.foodCount).toBe(expected!.foodCount);
+      expect(body.catalogUrl).toBe(`/data/food-catalog.db.gz?v=${expected!.sha256.slice(0, 12)}`);
+    });
+
+    it('GET /api/foods/manifest uses /api/foods/catalog for FOOD_CATALOG_DIR overrides and skips incomplete external dirs (Review Focus #4)', async () => {
+      // 1. Complete external FOOD_CATALOG_DIR -> catalogUrl === '/api/foods/catalog'
+      const complete = await buildTempCatalogDir([
+        {
+          id: 'catalog:custom:apple',
+          barcode: null,
+          source: 'catalog',
+          sourceProvider: 'custom',
+          accuracyTier: 1,
+          region: 'US',
+          category: 'Fruit',
+          name: 'Apple, Raw',
+          basis: 'per100g',
+          servingSize: 100,
+          servingUnit: 'g',
+          nutrientsPerBasis: { calories: 52, protein: 0.3, carbs: 14, fat: 0.2, fiber: 2.4 },
+          micronutrientsPerBasis: {},
+          updatedAt: 0,
+        },
+      ]);
+      tempDirs.push(complete.dir);
+      process.env.FOOD_CATALOG_DIR = complete.dir;
+      resetServerCatalogCache();
+
+      const overrideRes = await getManifestRoute();
+      expect(overrideRes.status).toBe(200);
+      const overrideBody = (await overrideRes.json()) as CatalogManifest;
+      expect(overrideBody.sha256).toBe(complete.manifest.sha256);
+      expect(overrideBody.catalogUrl).toBe('/api/foods/catalog');
+
+      // 2. Incomplete external FOOD_CATALOG_DIR (manifest only, no food-catalog.db.gz) -> falls through to bundled public/data
+      const incompleteDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opencalory-incomplete-'));
+      tempDirs.push(incompleteDir);
+      await fs.writeFile(
+        path.join(incompleteDir, 'catalog-manifest.json'),
+        JSON.stringify({ ...complete.manifest, sha256: 'deadbeefdeadbeefdeadbeefdeadbeef' })
+      );
+      process.env.FOOD_CATALOG_DIR = incompleteDir;
+      resetServerCatalogCache();
+
+      const fallbackRes = await getManifestRoute();
+      expect(fallbackRes.status).toBe(200);
+      const fallbackBody = (await fallbackRes.json()) as CatalogManifest;
+      expect(fallbackBody.sha256).not.toBe('deadbeefdeadbeefdeadbeefdeadbeef');
+      expect(fallbackBody.catalogUrl).toMatch(/^\/data\/food-catalog\.db\.gz\?v=[a-f0-9]{12}$/);
     });
 
     it('GET /api/foods/catalog streams gzipped catalog with ETag/Content-Length and returns 304 on If-None-Match', async () => {

@@ -6,7 +6,16 @@ const nextConfig: NextConfig = {
     optimizePackageImports: ["lucide-react", "motion"],
   },
   outputFileTracingIncludes: {
-    "/api/foods/**": [
+    "/api/foods/manifest": ["./public/data/catalog-manifest.json"],
+    "/api/foods/catalog": [
+      "./public/data/food-catalog.db.gz",
+      "./public/data/catalog-manifest.json",
+    ],
+    "/api/foods/search": [
+      "./public/data/food-catalog.db.gz",
+      "./public/data/catalog-manifest.json",
+    ],
+    "/api/foods/barcode/**": [
       "./public/data/food-catalog.db.gz",
       "./public/data/catalog-manifest.json",
     ],

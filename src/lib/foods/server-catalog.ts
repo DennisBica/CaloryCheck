@@ -12,6 +12,11 @@ import {
   type CatalogFoodRow,
   type CatalogManifest,
 } from '@/lib/foods/catalog-schema';
+import {
+  fileExistsNonEmpty,
+  getActiveCatalogGzipPath,
+  getActiveCatalogManifest,
+} from '@/lib/foods/catalog-paths';
 import { normalizeBarcode } from '@/lib/foods/dedup';
 import {
   PREP_MODIFIERS,
@@ -22,64 +27,11 @@ import {
   type CandidateRow,
 } from '@/lib/foods/fts-query';
 
-export { sanitizeFtsQuery };
-
-const CATALOG_GZIP_FILENAME = 'food-catalog.db.gz';
-const CATALOG_MANIFEST_FILENAME = 'catalog-manifest.json';
+export { sanitizeFtsQuery, getActiveCatalogManifest, getActiveCatalogGzipPath };
 
 let cachedClient: Client | null = null;
 let cachedEnvCatalogDir: string | undefined = undefined;
 let initClientPromise: Promise<Client | null> | null = null;
-
-function getCandidateCatalogDirs(): string[] {
-  const candidates: string[] = [];
-  const envDir = process.env.FOOD_CATALOG_DIR?.trim();
-  if (envDir) {
-    candidates.push(path.resolve(envDir));
-  }
-  candidates.push(path.resolve(process.cwd(), 'data', 'catalog'));
-  candidates.push('/app/data/catalog');
-  candidates.push(path.resolve(process.cwd(), 'public', 'data'));
-
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const dir of candidates) {
-    const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
-    if (!seen.has(key)) {
-      seen.add(key);
-      unique.push(dir);
-    }
-  }
-  return unique;
-}
-
-async function fileExistsNonEmpty(filePath: string): Promise<boolean> {
-  try {
-    const stat = await fsp.stat(filePath);
-    return stat.isFile() && stat.size > 0;
-  } catch {
-    return false;
-  }
-}
-
-async function readManifestFromDir(dir: string): Promise<CatalogManifest | null> {
-  const manifestPath = path.join(dir, CATALOG_MANIFEST_FILENAME);
-  try {
-    const raw = await fsp.readFile(manifestPath, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<CatalogManifest>;
-    if (
-      parsed &&
-      typeof parsed.version === 'string' &&
-      typeof parsed.sha256 === 'string' &&
-      typeof parsed.foodCount === 'number'
-    ) {
-      return parsed as CatalogManifest;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 async function computeFileSha256(filePath: string): Promise<string> {
   const hash = crypto.createHash('sha256');
@@ -137,34 +89,6 @@ export function resetServerCatalogCache(): void {
   cachedClient = null;
   cachedEnvCatalogDir = undefined;
   initClientPromise = null;
-}
-
-export async function getActiveCatalogManifest(): Promise<CatalogManifest | null> {
-  for (const dir of getCandidateCatalogDirs()) {
-    const gzipPath = path.join(dir, CATALOG_GZIP_FILENAME);
-    if (!(await fileExistsNonEmpty(gzipPath))) {
-      continue;
-    }
-    const manifest = await readManifestFromDir(dir);
-    if (manifest) {
-      return manifest;
-    }
-  }
-  return null;
-}
-
-export async function getActiveCatalogGzipPath(): Promise<{
-  path: string;
-  manifest: CatalogManifest | null;
-} | null> {
-  for (const dir of getCandidateCatalogDirs()) {
-    const gzipPath = path.join(dir, CATALOG_GZIP_FILENAME);
-    if (await fileExistsNonEmpty(gzipPath)) {
-      const manifest = await readManifestFromDir(dir);
-      return { path: gzipPath, manifest };
-    }
-  }
-  return null;
 }
 
 async function getCatalogClient(): Promise<Client | null> {
