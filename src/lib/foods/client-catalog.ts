@@ -38,6 +38,7 @@ export interface ClientCatalogDeps {
 export interface ClientCatalogController {
   init(): void;
   initIfCached(): Promise<boolean>;
+  retry(): void;
   getState(): CatalogSyncState;
   subscribe(cb: (state: CatalogSyncState) => void): () => void;
   search(
@@ -105,10 +106,55 @@ export async function checkOpfsQuota(
   return { ok: true, requiredBytes };
 }
 
-function createDefaultBrowserWorker(): WorkerLike {
-  return new Worker(new URL('./catalog-worker.ts', import.meta.url), {
-    type: 'module',
-  }) as unknown as WorkerLike;
+function isValidCatalogManifest(value: unknown): value is CatalogManifest {
+  if (!value || typeof value !== 'object') return false;
+  const parsed = value as Partial<CatalogManifest>;
+  return (
+    typeof parsed.version === 'string' &&
+    typeof parsed.sha256 === 'string' &&
+    typeof parsed.rawBytes === 'number'
+  );
+}
+
+async function readCachedManifestFromOpfs(
+  storage: StorageManagerLike | null
+): Promise<CatalogManifest | null> {
+  if (!storage || typeof storage.getDirectory !== 'function') {
+    return null;
+  }
+  try {
+    const opfsRoot = (await storage.getDirectory()) as {
+      getFileHandle?: (name: string) => Promise<{
+        getFile?: () => Promise<{ text: () => Promise<string> }>;
+      }>;
+    } | null;
+    if (!opfsRoot || typeof opfsRoot.getFileHandle !== 'function') {
+      return null;
+    }
+    const handle = await opfsRoot.getFileHandle('catalog-manifest.json');
+    if (!handle || typeof handle.getFile !== 'function') {
+      return null;
+    }
+    const file = await handle.getFile();
+    const raw = await file.text();
+    const parsed = JSON.parse(raw);
+    return isValidCatalogManifest(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function createDefaultBrowserWorker(manifest?: CatalogManifest): WorkerLike {
+  // Load the esbuild-prebundled ESM worker directly from /wasm/catalog-worker.js.
+  // Next.js 16 Turbopack fails to bundle @sqlite.org/sqlite-wasm's internal dynamic
+  // `new Worker(new URL(proxyUri, import.meta.url))` in sqlite3-worker1.mjs.
+  const buildHash = process.env.NEXT_PUBLIC_CATALOG_WORKER_HASH?.trim();
+  const manifestHash = manifest?.sha256?.replace(/[^a-f0-9]/gi, '').slice(0, 12);
+  const version = buildHash || manifestHash;
+  const workerUrl = version
+    ? `/wasm/catalog-worker.js?v=${encodeURIComponent(version)}`
+    : '/wasm/catalog-worker.js';
+  return new Worker(workerUrl, { type: 'module' }) as unknown as WorkerLike;
 }
 
 export function createClientCatalogController(
@@ -118,14 +164,39 @@ export function createClientCatalogController(
   const listeners = new Set<(next: CatalogSyncState) => void>();
 
   let worker: WorkerLike | null = null;
+  let lastManifest: CatalogManifest | null = null;
   let initWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   let initialized = false;
+  let initGeneration = 0;
 
   const clearInitWatchdog = () => {
     if (initWatchdogTimer !== null) {
       clearTimeout(initWatchdogTimer);
       initWatchdogTimer = null;
     }
+  };
+
+  const cleanupWorker = () => {
+    if (!worker) return;
+    const current = worker;
+    worker = null;
+    try {
+      current.removeEventListener('message', handleWorkerMessage as (ev: never) => void);
+      current.removeEventListener('error', handleWorkerError as (ev: never) => void);
+      current.terminate();
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
+
+  const armWatchdog = (timeoutMs: number, message: string) => {
+    clearInitWatchdog();
+    if (deps.createWorker || disposed) return;
+    initWatchdogTimer = setTimeout(() => {
+      initWatchdogTimer = null;
+      if (disposed || state.status !== 'syncing') return;
+      handleWorkerError({ message });
+    }, timeoutMs);
   };
   let disposed = false;
   let nextRequestId = 1;
@@ -226,12 +297,13 @@ export function createClientCatalogController(
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'status') {
-      if (
-        msg.state.status === 'ready' ||
-        msg.state.status === 'fallback' ||
-        (msg.state.status === 'syncing' && (msg.state.progressPct ?? 0) > 0)
-      ) {
+      if (msg.state.status === 'ready') {
         clearInitWatchdog();
+      } else if (msg.state.status === 'fallback') {
+        clearInitWatchdog();
+        cleanupWorker();
+      } else if (msg.state.status === 'syncing' && (msg.state.progressPct ?? 0) > 0) {
+        armWatchdog(30_000, 'Offline catalog sync stalled; using fast server catalog.');
       }
       setState(msg.state);
       return;
@@ -294,6 +366,7 @@ export function createClientCatalogController(
 
   const handleWorkerError = (event: { message?: string }) => {
     clearInitWatchdog();
+    cleanupWorker();
     if (disposed) return;
     const reason = event?.message || 'Catalog Web Worker encountered an unexpected error.';
 
@@ -312,59 +385,89 @@ export function createClientCatalogController(
       resolve(new Map());
     }
 
-    setState({ status: 'fallback', reason });
+    const tier = lastManifest?.tier ?? state.tier;
+    const foodCount = lastManifest?.foodCount ?? state.foodCount;
+    const version = lastManifest?.version ?? state.version;
+    setState({
+      status: 'fallback',
+      ...(tier !== undefined ? { tier } : {}),
+      ...(foodCount !== undefined ? { foodCount } : {}),
+      ...(version !== undefined ? { version } : {}),
+      reason,
+    });
   };
 
   const startWorkerInit = async () => {
+    const myGen = ++initGeneration;
+    const isStale = () => disposed || myGen !== initGeneration;
     const storage = getStorage();
 
-    // Fetch manifest first so we can verify free quota >= 2 * manifest.rawBytes before spawning Worker
-    let manifest: CatalogManifest;
+    // Fetch manifest first; on offline reload fall back to OPFS-cached catalog-manifest.json
+    let manifest: CatalogManifest | null = null;
+    let cachedManifest: CatalogManifest | null = null;
+    let cachedManifestChecked = false;
+    let fetchErrorReason: string | null = null;
+
     try {
       const res = await getFetch()('/api/foods/manifest');
+      if (isStale()) return;
       if (!res.ok) {
-        setState({
-          status: 'fallback',
-          reason: `Catalog manifest unavailable (HTTP ${res.status}).`,
-        });
-        return;
+        fetchErrorReason = `Catalog manifest unavailable (HTTP ${res.status}).`;
+      } else {
+        const parsed = (await res.json()) as unknown;
+        if (isStale()) return;
+        if (isValidCatalogManifest(parsed)) {
+          manifest = parsed;
+        } else {
+          fetchErrorReason = 'Invalid catalog manifest response.';
+        }
       }
-      const parsed = (await res.json()) as Partial<CatalogManifest>;
-      if (
-        !parsed ||
-        typeof parsed.version !== 'string' ||
-        typeof parsed.sha256 !== 'string' ||
-        typeof parsed.rawBytes !== 'number'
-      ) {
-        setState({
-          status: 'fallback',
-          reason: 'Invalid catalog manifest response.',
-        });
-        return;
-      }
-      manifest = parsed as CatalogManifest;
     } catch (err) {
-      setState({
-        status: 'fallback',
-        reason: err instanceof Error ? err.message : 'Failed to fetch catalog manifest.',
-      });
-      return;
+      if (isStale()) return;
+      fetchErrorReason =
+        err instanceof Error ? err.message : 'Failed to fetch catalog manifest.';
     }
 
-    if (disposed) return;
+    if (!manifest) {
+      cachedManifest = await readCachedManifestFromOpfs(storage);
+      cachedManifestChecked = true;
+      if (isStale()) return;
+      if (cachedManifest) {
+        manifest = cachedManifest;
+      } else {
+        setState({
+          status: 'fallback',
+          reason: fetchErrorReason ?? 'Catalog manifest unavailable.',
+        });
+        return;
+      }
+    }
 
-    const quotaCheck = await checkOpfsQuota(manifest.rawBytes, storage);
-    if (disposed) return;
+    lastManifest = manifest;
 
-    if (!quotaCheck.ok) {
-      setState({
-        status: 'fallback',
-        tier: manifest.tier,
-        foodCount: manifest.foodCount,
-        version: manifest.version,
-        reason: quotaCheck.reason,
-      });
-      return;
+    if (!cachedManifestChecked) {
+      cachedManifest = await readCachedManifestFromOpfs(storage);
+      if (isStale()) return;
+    }
+
+    const hasMatchingCachedDb = Boolean(
+      cachedManifest && cachedManifest.sha256 === manifest.sha256
+    );
+
+    if (!hasMatchingCachedDb) {
+      const quotaCheck = await checkOpfsQuota(manifest.rawBytes, storage);
+      if (isStale()) return;
+
+      if (!quotaCheck.ok) {
+        setState({
+          status: 'fallback',
+          tier: manifest.tier,
+          foodCount: manifest.foodCount,
+          version: manifest.version,
+          reason: quotaCheck.reason,
+        });
+        return;
+      }
     }
 
     setState({
@@ -376,28 +479,21 @@ export function createClientCatalogController(
     });
 
     try {
-      const factory = deps.createWorker ?? createDefaultBrowserWorker;
-      const w = factory();
-      if (disposed) {
+      cleanupWorker();
+      const w = deps.createWorker ? deps.createWorker() : createDefaultBrowserWorker(manifest);
+      if (isStale()) {
         w.terminate();
         return;
       }
       worker = w;
       w.addEventListener('message', handleWorkerMessage as (ev: never) => void);
       w.addEventListener('error', handleWorkerError as (ev: never) => void);
-      clearInitWatchdog();
-      if (!deps.createWorker) {
-        initWatchdogTimer = setTimeout(() => {
-          initWatchdogTimer = null;
-          if (disposed || state.status !== 'syncing') return;
-          handleWorkerError({
-            message: 'Offline worker initialization timed out; using fast server catalog.',
-          });
-        }, 15_000);
-      }
+      armWatchdog(15_000, 'Offline worker initialization timed out; using fast server catalog.');
       const initMsg: WorkerRequestMessage = { type: 'init', manifest };
       w.postMessage(initMsg);
     } catch (err) {
+      clearInitWatchdog();
+      cleanupWorker();
       setState({
         status: 'fallback',
         tier: manifest.tier,
@@ -454,6 +550,28 @@ export function createClientCatalogController(
       if (disposed) return false;
       this.init();
       return true;
+    },
+
+    retry(): void {
+      if (disposed || state.status === 'ready' || state.status === 'syncing') return;
+
+      const storage = getStorage();
+      const canCreateWorker = Boolean(deps.createWorker || typeof Worker !== 'undefined');
+      if (!storage || typeof storage.getDirectory !== 'function' || !canCreateWorker) {
+        setState({
+          status: 'fallback',
+          reason:
+            !storage || typeof storage.getDirectory !== 'function'
+              ? 'OPFS (navigator.storage.getDirectory) is unavailable in this browser.'
+              : 'Web Workers are unavailable in this environment.',
+        });
+        return;
+      }
+
+      initialized = true;
+      clearInitWatchdog();
+      cleanupWorker();
+      void startWorkerInit();
     },
 
     getState(): CatalogSyncState {
@@ -574,6 +692,8 @@ export function createClientCatalogController(
 
     dispose(): void {
       disposed = true;
+      initGeneration++;
+      clearInitWatchdog();
       for (const [, pending] of pendingSearches.entries()) {
         pending.cleanupAbort?.();
         pending.resolve({ items: [], source: 'opfs' });
@@ -588,12 +708,7 @@ export function createClientCatalogController(
       }
       pendingLegacyIds.clear();
 
-      if (worker) {
-        worker.removeEventListener('message', handleWorkerMessage as (ev: never) => void);
-        worker.removeEventListener('error', handleWorkerError as (ev: never) => void);
-        worker.terminate();
-        worker = null;
-      }
+      cleanupWorker();
       listeners.clear();
     },
   };
@@ -607,6 +722,10 @@ export function initClientCatalog(): void {
 
 export function initClientCatalogIfCached(): Promise<boolean> {
   return defaultController.initIfCached();
+}
+
+export function retryClientCatalog(): void {
+  defaultController.retry();
 }
 
 export function getCatalogSyncState(): CatalogSyncState {

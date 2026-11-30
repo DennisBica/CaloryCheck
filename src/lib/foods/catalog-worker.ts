@@ -47,9 +47,17 @@ export interface OpfsWritableLike {
   close(): Promise<void>;
 }
 
+export interface OpfsSyncAccessHandleLike {
+  truncate(newSize: number): void;
+  write(buffer: ArrayBufferView, options?: { at?: number }): number;
+  flush(): void;
+  close(): void;
+}
+
 export interface OpfsFileHandleLike {
   getFile(): Promise<OpfsFileLike>;
-  createWritable(): Promise<OpfsWritableLike>;
+  createWritable?: () => Promise<OpfsWritableLike>;
+  createSyncAccessHandle?: () => Promise<OpfsSyncAccessHandleLike>;
 }
 
 export interface OpfsDirectoryLike {
@@ -105,14 +113,44 @@ async function readStoredManifest(opfsRoot: OpfsDirectoryLike): Promise<CatalogM
   }
 }
 
+async function writeBytesToOpfsFile(
+  handle: OpfsFileHandleLike,
+  bytes: Uint8Array
+): Promise<void> {
+  if (typeof handle.createSyncAccessHandle === 'function') {
+    const sah = await handle.createSyncAccessHandle();
+    try {
+      sah.truncate(0);
+      if (bytes.byteLength > 0) {
+        sah.write(bytes, { at: 0 });
+      }
+      sah.flush();
+    } finally {
+      sah.close();
+    }
+    return;
+  }
+
+  if (typeof handle.createWritable === 'function') {
+    const writable = await handle.createWritable();
+    try {
+      await writable.write(bytes);
+    } finally {
+      await writable.close();
+    }
+    return;
+  }
+
+  throw new Error('OPFS file writing is unavailable in this browser.');
+}
+
 async function writeStoredManifest(
   opfsRoot: OpfsDirectoryLike,
   manifest: CatalogManifest
 ): Promise<void> {
   const handle = await opfsRoot.getFileHandle(MANIFEST_FILENAME, { create: true });
-  const writable = await handle.createWritable();
-  await writable.write(JSON.stringify(manifest));
-  await writable.close();
+  const encoded = new TextEncoder().encode(JSON.stringify(manifest));
+  await writeBytesToOpfsFile(handle, encoded);
 }
 
 async function defaultHasExistingDb(opfsRoot: OpfsDirectoryLike): Promise<boolean> {
@@ -132,41 +170,157 @@ async function defaultWriteStreamToOpfs(
 ): Promise<void> {
   // Write to temporary file first, then swap to final file so interrupted downloads never corrupt active DB.
   const tmpHandle = await opfsRoot.getFileHandle(DEFAULT_TMP_DB_FILENAME, { create: true });
-  const tmpWritable = await tmpHandle.createWritable();
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        await tmpWritable.write(value);
-        onBytesRead(value.byteLength);
+    if (typeof tmpHandle.createSyncAccessHandle === 'function') {
+      const sah = await tmpHandle.createSyncAccessHandle();
+      try {
+        sah.truncate(0);
+        let offset = 0;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            sah.write(value, { at: offset });
+            offset += value.byteLength;
+            onBytesRead(value.byteLength);
+          }
+        }
+        sah.flush();
+      } finally {
+        sah.close();
       }
+    } else if (typeof tmpHandle.createWritable === 'function') {
+      const tmpWritable = await tmpHandle.createWritable();
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            await tmpWritable.write(value);
+            onBytesRead(value.byteLength);
+          }
+        }
+      } finally {
+        await tmpWritable.close();
+      }
+    } else {
+      throw new Error('OPFS file writing is unavailable in this browser.');
     }
-    await tmpWritable.close();
 
     // Copy validated temp file into final target and remove temp file
     const tmpFile = await tmpHandle.getFile();
     const finalHandle = await opfsRoot.getFileHandle(DEFAULT_DB_FILENAME, { create: true });
-    const finalWritable = await finalHandle.createWritable();
-    await finalWritable.write(new Uint8Array(await tmpFile.arrayBuffer()));
-    await finalWritable.close();
+    await writeBytesToOpfsFile(finalHandle, new Uint8Array(await tmpFile.arrayBuffer()));
   } finally {
     await opfsRoot.removeEntry(DEFAULT_TMP_DB_FILENAME).catch(() => undefined);
   }
 }
 
+async function openCatalogPayloadStream(
+  body: ReadableStream<Uint8Array>
+): Promise<ReadableStream<Uint8Array>> {
+  const sourceReader = body.getReader();
+  const initialChunks: Uint8Array[] = [];
+  let initialBytes = 0;
+  let reachedEof = false;
+
+  try {
+    while (initialBytes < 2) {
+      const { value, done } = await sourceReader.read();
+      if (done) {
+        reachedEof = true;
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        initialChunks.push(value);
+        initialBytes += value.byteLength;
+      }
+    }
+  } catch (err) {
+    sourceReader.releaseLock();
+    throw err;
+  }
+
+  const firstTwo = new Uint8Array(Math.min(2, initialBytes));
+  let copied = 0;
+  for (const chunk of initialChunks) {
+    const take = Math.min(2 - copied, chunk.byteLength);
+    if (take > 0) {
+      firstTwo.set(chunk.subarray(0, take), copied);
+      copied += take;
+    }
+    if (copied >= 2) break;
+  }
+  const isGzip = firstTwo.byteLength >= 2 && firstTwo[0] === 0x1f && firstTwo[1] === 0x8b;
+
+  const replayStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of initialChunks) {
+        controller.enqueue(chunk);
+      }
+      if (reachedEof) {
+        sourceReader.releaseLock();
+        controller.close();
+      }
+    },
+    async pull(controller) {
+      while (!reachedEof) {
+        try {
+          const { value, done } = await sourceReader.read();
+          if (done) {
+            reachedEof = true;
+            sourceReader.releaseLock();
+            controller.close();
+            return;
+          }
+          if (value && value.byteLength > 0) {
+            controller.enqueue(value);
+            return;
+          }
+        } catch (err) {
+          reachedEof = true;
+          sourceReader.releaseLock();
+          controller.error(err);
+          return;
+        }
+      }
+    },
+    cancel(reason) {
+      return sourceReader.cancel(reason).finally(() => {
+        try {
+          sourceReader.releaseLock();
+        } catch {
+          // Already released
+        }
+      });
+    },
+  });
+
+  if (!isGzip) {
+    return replayStream;
+  }
+
+  if (typeof DecompressionStream === 'undefined') {
+    await replayStream.cancel().catch(() => undefined);
+    throw new Error('DecompressionStream is unavailable in this browser');
+  }
+
+  return replayStream.pipeThrough(
+    new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>
+  );
+}
+
 /**
  * Syncs the full food catalog into OPFS.
- * - Skips downloading `/api/foods/catalog` when stored manifest `sha256` already matches
+ * - Skips downloading when stored manifest `sha256` already matches
  *   and the local DB file exists.
- * - Streams gzipped catalog through `DecompressionStream('gzip')` so the full DB is never
- *   buffered in JS RAM.
+ * - Auto-detects gzip magic bytes (`0x1f 0x8b`) and streams through `DecompressionStream('gzip')`
+ *   so the full DB is never buffered in JS RAM and CDN auto-decompression never double-gunzips.
  * - Persists `catalog-manifest.json` only after the DB write/import succeeds.
  */
 export async function syncCatalogToOpfs(options: SyncCatalogOptions): Promise<SyncCatalogResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const manifestUrl = options.manifestUrl ?? '/api/foods/manifest';
-  const catalogUrl = options.catalogUrl ?? '/api/foods/catalog';
 
   let remoteManifest = options.preloadedManifest;
   if (!remoteManifest) {
@@ -180,6 +334,8 @@ export async function syncCatalogToOpfs(options: SyncCatalogOptions): Promise<Sy
     }
     remoteManifest = parsed;
   }
+
+  const catalogUrl = options.catalogUrl ?? remoteManifest.catalogUrl ?? '/api/foods/catalog';
 
   const storedManifest = await readStoredManifest(options.opfsRoot);
   const dbExists = options.hasExistingDb
@@ -200,12 +356,9 @@ export async function syncCatalogToOpfs(options: SyncCatalogOptions): Promise<Sy
   if (!catalogRes.body) {
     throw new Error('Catalog response body is not streamable');
   }
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('DecompressionStream is unavailable in this browser');
-  }
 
-  const decompressedStream = catalogRes.body.pipeThrough(new DecompressionStream('gzip'));
-  const reader = decompressedStream.getReader();
+  const payloadStream = await openCatalogPayloadStream(catalogRes.body);
+  const reader = payloadStream.getReader();
 
   let bytesWritten = 0;
   let lastReportedPct = 5;
@@ -420,11 +573,25 @@ function resolveLegacyIdsInDb(db: Database, legacyIds: string[]): Array<[string,
   return entries;
 }
 
-// Dedicated Web Worker runtime registration (guarded so module is safely importable in tests/SSR)
+// Dedicated Web Worker runtime registration (uses WorkerGlobalScope rather than a window check
+// so Next.js/Turbopack never constant-folds and dead-code-eliminates the worker runtime; safely importable in tests/SSR).
+const workerScopeGlobals = globalThis as unknown as {
+  DedicatedWorkerGlobalScope?: new (...args: never[]) => unknown;
+  WorkerGlobalScope?: new (...args: never[]) => unknown;
+  ServiceWorkerGlobalScope?: new (...args: never[]) => unknown;
+};
+
 const isDedicatedWorker =
   typeof self !== 'undefined' &&
-  typeof window === 'undefined' &&
-  typeof (self as unknown as { postMessage?: unknown }).postMessage === 'function';
+  typeof (self as unknown as { postMessage?: unknown }).postMessage === 'function' &&
+  (typeof workerScopeGlobals.DedicatedWorkerGlobalScope === 'function'
+    ? self instanceof workerScopeGlobals.DedicatedWorkerGlobalScope
+    : typeof workerScopeGlobals.WorkerGlobalScope === 'function' &&
+      self instanceof workerScopeGlobals.WorkerGlobalScope &&
+      !(
+        typeof workerScopeGlobals.ServiceWorkerGlobalScope === 'function' &&
+        self instanceof workerScopeGlobals.ServiceWorkerGlobalScope
+      ));
 
 if (isDedicatedWorker) {
   let activeDb: Database | null = null;
@@ -442,6 +609,7 @@ if (isDedicatedWorker) {
   };
 
   const handleInit = async (preloadedManifest?: CatalogManifest) => {
+    let manifest: CatalogManifest | undefined = preloadedManifest;
     try {
       if (
         typeof navigator === 'undefined' ||
@@ -456,7 +624,6 @@ if (isDedicatedWorker) {
       }
 
       // Fetch manifest first so we can verify storage quota before opening/downloading
-      let manifest = preloadedManifest;
       if (!manifest) {
         const res = await fetch('/api/foods/manifest');
         if (!res.ok) {
@@ -477,8 +644,13 @@ if (isDedicatedWorker) {
         manifest = parsed;
       }
 
-      // Quota safety check (Review Focus #4)
-      if (typeof navigator.storage.estimate === 'function') {
+      const opfsRoot = (await navigator.storage.getDirectory()) as unknown as OpfsDirectoryLike;
+      const storedManifest = await readStoredManifest(opfsRoot);
+      const hasMatchingManifest =
+        Boolean(storedManifest && storedManifest.sha256 === manifest.sha256);
+
+      // Quota safety check (Review Focus #4) — skip 2x download-headroom gate when reopening a matching cached DB
+      if (!hasMatchingManifest && typeof navigator.storage.estimate === 'function') {
         try {
           const estimate = await navigator.storage.estimate();
           if (typeof estimate.quota === 'number') {
@@ -501,15 +673,14 @@ if (isDedicatedWorker) {
         }
       }
 
+      // Heartbeat 1%: proves worker is alive before loading SQLite-WASM
       emitStatus({
         status: 'syncing',
         tier: manifest.tier,
         foodCount: manifest.foodCount,
         version: manifest.version,
-        progressPct: 0,
+        progressPct: 1,
       });
-
-      const opfsRoot = (await navigator.storage.getDirectory()) as unknown as OpfsDirectoryLike;
 
       const sqlite3Module = await import('@sqlite.org/sqlite-wasm');
       const sqlite3Init = sqlite3Module.default as unknown as (opts?: {
@@ -526,6 +697,15 @@ if (isDedicatedWorker) {
           initialCapacity: 6,
         });
       }
+
+      // Heartbeat 3%: SQLite-WASM and OpfsSAHPool initialized
+      emitStatus({
+        status: 'syncing',
+        tier: manifest.tier,
+        foodCount: manifest.foodCount,
+        version: manifest.version,
+        progressPct: 3,
+      });
 
       const currentPool = poolUtil;
       let verifiedDb: Database | null = null;
@@ -552,9 +732,11 @@ if (isDedicatedWorker) {
         }
       };
 
+      const activeManifest = manifest;
       const syncResult = await syncCatalogToOpfs({
         opfsRoot,
-        preloadedManifest: manifest,
+        preloadedManifest: activeManifest,
+        catalogUrl: activeManifest.catalogUrl,
         hasExistingDb: (m) => currentPool.getFileNames().includes(getSahPoolDbName(m.sha256)),
         importDbStream: async (m, reader, onBytesRead) => {
           const targetName = getSahPoolDbName(m.sha256);
@@ -576,9 +758,9 @@ if (isDedicatedWorker) {
         onProgress: (pct) => {
           emitStatus({
             status: 'syncing',
-            tier: manifest.tier,
-            foodCount: manifest.foodCount,
-            version: manifest.version,
+            tier: activeManifest.tier,
+            foodCount: activeManifest.foodCount,
+            version: activeManifest.version,
             progressPct: pct,
           });
         },
@@ -639,6 +821,9 @@ if (isDedicatedWorker) {
       const reason = err instanceof Error ? err.message : 'OPFS SQLite-WASM initialization failed';
       emitStatus({
         status: 'fallback',
+        ...(manifest
+          ? { tier: manifest.tier, foodCount: manifest.foodCount, version: manifest.version }
+          : {}),
         reason,
       });
     }

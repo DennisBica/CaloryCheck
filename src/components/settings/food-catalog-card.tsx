@@ -14,6 +14,7 @@ import { db } from '@/lib/db/opencalory-db';
 import {
   getCatalogSyncState,
   initClientCatalog,
+  retryClientCatalog,
   subscribeCatalogSync,
   type CatalogSyncState,
 } from '@/lib/foods/client-catalog';
@@ -195,6 +196,17 @@ export function FoodCatalogCard({ className }: FoodCatalogCardProps) {
           <div className="pt-1 text-[11px] text-[var(--neutral-over)] bg-card p-2.5 rounded-xl leading-relaxed">
             {catalogState.reason}
           </div>
+        )}
+
+        {catalogState.status === 'fallback' && (
+          <button
+            type="button"
+            onClick={() => retryClientCatalog()}
+            className="touch-target tactile-press w-full bg-card hover:bg-surface-elevated border border-border/50 text-foreground font-semibold px-3 py-1.5 rounded-full text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+            <span>Retry Offline Sync</span>
+          </button>
         )}
       </div>
 

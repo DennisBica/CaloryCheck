@@ -303,6 +303,190 @@ describe('client-catalog (OPFS/quota safety, worker bridge, cancellation, fallba
   });
 
   describe('routing during syncing vs ready', () => {
+    it('preserves manifest metadata and terminates the worker when worker errors or times out', async () => {
+      const worker = new MockCatalogWorker();
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockResolvedValue(
+          new Response(JSON.stringify(SAMPLE_MANIFEST), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        ),
+        storage: { getDirectory: vi.fn().mockResolvedValue(createMemoryOpfsDir().root) },
+        createWorker: () => worker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+
+      worker.emitError('Offline worker initialization timed out; using fast server catalog.');
+      expect(controller.getState()).toMatchObject({
+        status: 'fallback',
+        tier: SAMPLE_MANIFEST.tier,
+        foodCount: SAMPLE_MANIFEST.foodCount,
+        version: SAMPLE_MANIFEST.version,
+        reason: 'Offline worker initialization timed out; using fast server catalog.',
+      });
+      expect(worker.terminated).toBe(true);
+      controller.dispose();
+    });
+
+    it('terminates the worker when the worker emits status: fallback so OpfsSAHPool locks are released', async () => {
+      const worker = new MockCatalogWorker();
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockResolvedValue(
+          new Response(JSON.stringify(SAMPLE_MANIFEST), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        ),
+        storage: { getDirectory: vi.fn().mockResolvedValue(createMemoryOpfsDir().root) },
+        createWorker: () => worker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+
+      worker.emitMessage({
+        type: 'status',
+        state: {
+          status: 'fallback',
+          tier: SAMPLE_MANIFEST.tier,
+          foodCount: SAMPLE_MANIFEST.foodCount,
+          version: SAMPLE_MANIFEST.version,
+          reason: 'Catalog download failed',
+        },
+      });
+
+      expect(controller.getState().status).toBe('fallback');
+      expect(worker.terminated).toBe(true);
+      controller.dispose();
+    });
+
+    it('boots the worker from OPFS-cached catalog-manifest.json on offline reload even when /api/foods/manifest fails and free quota < 2*rawBytes', async () => {
+      const { root } = createMemoryOpfsDir({
+        'catalog-manifest.json': JSON.stringify(SAMPLE_MANIFEST),
+      });
+      const worker = new MockCatalogWorker();
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockRejectedValue(new TypeError('Failed to fetch')),
+        storage: {
+          getDirectory: vi.fn().mockResolvedValue(root),
+          estimate: vi.fn().mockResolvedValue({
+            quota: 100_000_000,
+            usage: 90_000_000, // 10 MB free < 2 * 12 MB rawBytes, but DB is already cached
+          }),
+        },
+        createWorker: () => worker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+      expect(worker.posted).toEqual([{ type: 'init', manifest: SAMPLE_MANIFEST }]);
+
+      worker.emitMessage({
+        type: 'status',
+        state: {
+          status: 'ready',
+          tier: SAMPLE_MANIFEST.tier,
+          foodCount: SAMPLE_MANIFEST.foodCount,
+          version: SAMPLE_MANIFEST.version,
+          progressPct: 100,
+        },
+      });
+      expect(controller.getState().status).toBe('ready');
+      controller.dispose();
+    });
+
+    it('falls back cleanly when offline and OPFS catalog-manifest.json contains corrupt JSON (Review Focus #2)', async () => {
+      const { root } = createMemoryOpfsDir({
+        'catalog-manifest.json': '{corrupt json',
+      });
+      const createWorker = vi.fn(() => new MockCatalogWorker());
+      const controller = createClientCatalogController({
+        fetchImpl: vi.fn().mockRejectedValue(new TypeError('NetworkError')),
+        storage: { getDirectory: vi.fn().mockResolvedValue(root) },
+        createWorker,
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('fallback'));
+      expect(controller.getState().reason).toBeTruthy();
+      expect(createWorker).not.toHaveBeenCalled();
+      controller.dispose();
+    });
+
+    it('retry() restarts worker init from fallback, no-ops in ready/syncing, and prevents concurrent duplicate workers (Review Focus #3)', async () => {
+      const workers: MockCatalogWorker[] = [];
+      let resolveDeferredManifest: ((res: Response) => void) | null = null;
+      let fetchCall = 0;
+
+      const fetchMock = vi.fn().mockImplementation(() => {
+        fetchCall++;
+        if (fetchCall === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(SAMPLE_MANIFEST), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return new Promise<Response>((resolve) => {
+          resolveDeferredManifest = resolve;
+        });
+      });
+
+      const controller = createClientCatalogController({
+        fetchImpl: fetchMock,
+        storage: { getDirectory: vi.fn().mockResolvedValue(createMemoryOpfsDir().root) },
+        createWorker: () => {
+          const w = new MockCatalogWorker();
+          workers.push(w);
+          return w;
+        },
+      });
+
+      controller.init();
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+      expect(workers).toHaveLength(1);
+
+      // Fail worker 1 -> fallback
+      workers[0].emitError('Initial boot failed');
+      expect(controller.getState().status).toBe('fallback');
+      expect(workers[0].terminated).toBe(true);
+
+      // Rapid double-retry while manifest fetch is in flight -> second call cancels first
+      controller.retry();
+      const firstResolver = resolveDeferredManifest!;
+      controller.retry();
+      const secondResolver = resolveDeferredManifest!;
+
+      firstResolver(new Response(JSON.stringify(SAMPLE_MANIFEST), { status: 200 }));
+      secondResolver(new Response(JSON.stringify(SAMPLE_MANIFEST), { status: 200 }));
+
+      await vi.waitFor(() => expect(controller.getState().status).toBe('syncing'));
+      // Only 1 new worker should be alive (no duplicate workers racing on SAHPool locks)
+      const activeWorkers = workers.filter((w) => !w.terminated);
+      expect(activeWorkers).toHaveLength(1);
+
+      // Transition to ready -> retry() must now no-op
+      activeWorkers[0].emitMessage({
+        type: 'status',
+        state: {
+          status: 'ready',
+          tier: SAMPLE_MANIFEST.tier,
+          foodCount: SAMPLE_MANIFEST.foodCount,
+          version: SAMPLE_MANIFEST.version,
+          progressPct: 100,
+        },
+      });
+      expect(controller.getState().status).toBe('ready');
+      const countBeforeReadyRetry = workers.length;
+      controller.retry();
+      expect(workers.length).toBe(countBeforeReadyRetry);
+      controller.dispose();
+    });
+
     it('routes search to /api/foods/search while syncing, then to OPFS worker once ready', async () => {
       const serverEgg = makeFood({ id: 'server:egg', name: 'Server Egg' });
       const opfsEgg = makeFood({ id: 'opfs:egg', name: 'OPFS Egg' });
@@ -571,6 +755,315 @@ describe('client-catalog (OPFS/quota safety, worker bridge, cancellation, fallba
         new TextDecoder().decode(files.get('catalog-manifest.json'))
       );
       expect(storedAfterRetry.sha256).toBe(SAMPLE_MANIFEST.sha256);
+    });
+
+    it('persists DB and catalog-manifest.json via createSyncAccessHandle when createWritable is unavailable (Safari < 26)', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const fakeDbBytes = new Uint8Array([
+        0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33,
+        0x00,
+      ]);
+      const gzipped = new Uint8Array(gzipSync(fakeDbBytes));
+      const files = new Map<string, Uint8Array>();
+      let openHandles = 0;
+      let totalClosed = 0;
+
+      const syncOnlyRoot: OpfsDirectoryLike = {
+        async getFileHandle(name: string, options?: { create?: boolean }) {
+          if (!files.has(name)) {
+            if (!options?.create) {
+              throw new DOMException(`File not found: ${name}`, 'NotFoundError');
+            }
+            files.set(name, new Uint8Array(0));
+          }
+          return {
+            async getFile() {
+              const data = files.get(name) ?? new Uint8Array(0);
+              return {
+                size: data.byteLength,
+                async text() {
+                  return new TextDecoder().decode(data);
+                },
+                async arrayBuffer() {
+                  return data.slice().buffer;
+                },
+              };
+            },
+            async createSyncAccessHandle() {
+              openHandles++;
+              let buf = new Uint8Array(files.get(name) ?? new Uint8Array(0));
+              return {
+                truncate(newSize: number) {
+                  const next = new Uint8Array(newSize);
+                  next.set(buf.subarray(0, Math.min(buf.byteLength, newSize)));
+                  buf = next;
+                },
+                write(view: ArrayBufferView, opts?: { at?: number }) {
+                  const src = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+                  const offset = opts?.at ?? 0;
+                  const needed = Math.max(buf.byteLength, offset + src.byteLength);
+                  if (needed > buf.byteLength) {
+                    const next = new Uint8Array(needed);
+                    next.set(buf);
+                    buf = next;
+                  }
+                  buf.set(src, offset);
+                  return src.byteLength;
+                },
+                flush() {
+                  files.set(name, new Uint8Array(buf));
+                },
+                close() {
+                  files.set(name, new Uint8Array(buf));
+                  openHandles--;
+                  totalClosed++;
+                },
+              };
+            },
+          } as unknown as ReturnType<OpfsDirectoryLike['getFileHandle']> extends Promise<infer H>
+            ? H
+            : never;
+        },
+        async removeEntry(name: string) {
+          files.delete(name);
+        },
+      };
+
+      const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/foods/manifest')) {
+          return new Response(JSON.stringify({ ...SAMPLE_MANIFEST, rawBytes: fakeDbBytes.byteLength }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(gzipped);
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/gzip' } }
+        );
+      });
+
+      const result = await syncCatalogToOpfs({
+        opfsRoot: syncOnlyRoot,
+        fetchImpl: fetchMock,
+      });
+
+      expect(result.downloaded).toBe(true);
+      expect(files.get('food-catalog.db')).toEqual(fakeDbBytes);
+      const savedManifest = JSON.parse(new TextDecoder().decode(files.get('catalog-manifest.json')));
+      expect(savedManifest.sha256).toBe(SAMPLE_MANIFEST.sha256);
+      expect(openHandles).toBe(0);
+      expect(totalClosed).toBeGreaterThanOrEqual(3);
+    });
+
+    it('always closes SyncAccessHandle in finally when write() throws (Review Focus #1)', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const fakeDbBytes = new Uint8Array([0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x00]);
+      const gzipped = new Uint8Array(gzipSync(fakeDbBytes));
+      let openHandles = 0;
+
+      const throwingRoot: OpfsDirectoryLike = {
+        async getFileHandle(_name: string, options?: { create?: boolean }) {
+          if (!options?.create) {
+            throw new DOMException('NotFoundError', 'NotFoundError');
+          }
+          return {
+            async getFile() {
+              return {
+                size: 0,
+                async text() {
+                  return '';
+                },
+                async arrayBuffer() {
+                  return new ArrayBuffer(0);
+                },
+              };
+            },
+            async createSyncAccessHandle() {
+              openHandles++;
+              return {
+                truncate() {},
+                write() {
+                  throw new Error('QuotaExceededError: disk full');
+                },
+                flush() {},
+                close() {
+                  openHandles--;
+                },
+              };
+            },
+          } as unknown as ReturnType<OpfsDirectoryLike['getFileHandle']> extends Promise<infer H>
+            ? H
+            : never;
+        },
+        async removeEntry() {},
+      };
+
+      const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/foods/manifest')) {
+          return new Response(JSON.stringify({ ...SAMPLE_MANIFEST, rawBytes: fakeDbBytes.byteLength }), {
+            status: 200,
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(gzipped);
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        );
+      });
+
+      await expect(
+        syncCatalogToOpfs({
+          opfsRoot: throwingRoot,
+          fetchImpl: fetchMock,
+        })
+      ).rejects.toThrow(/QuotaExceededError/);
+      expect(openHandles).toBe(0);
+    });
+
+    it('accepts already-decompressed SQLite stream and 1-byte split gzip magic chunks without double-gunzipping', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const fakeDbBytes = new Uint8Array([
+        0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33,
+        0x00,
+      ]);
+      const gzipped = new Uint8Array(gzipSync(fakeDbBytes));
+
+      // Case A: Already-decompressed SQLite stream (e.g. CDN/proxy auto-decompressed)
+      const rawDir = createMemoryOpfsDir();
+      const rawFetch = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/foods/manifest')) {
+          return new Response(JSON.stringify({ ...SAMPLE_MANIFEST, rawBytes: fakeDbBytes.byteLength }), {
+            status: 200,
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(fakeDbBytes);
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        );
+      });
+
+      const rawRes = await syncCatalogToOpfs({ opfsRoot: rawDir.root, fetchImpl: rawFetch });
+      expect(rawRes.downloaded).toBe(true);
+      expect(rawDir.files.get('food-catalog.db')).toEqual(fakeDbBytes);
+
+      // Case B: Gzipped stream split across 1-byte initial chunks (0x1f, then 0x8b, then rest)
+      const splitDir = createMemoryOpfsDir();
+      const splitFetch = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/foods/manifest')) {
+          return new Response(JSON.stringify({ ...SAMPLE_MANIFEST, rawBytes: fakeDbBytes.byteLength }), {
+            status: 200,
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(gzipped.subarray(0, 1));
+              controller.enqueue(gzipped.subarray(1, 2));
+              controller.enqueue(gzipped.subarray(2));
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        );
+      });
+
+      const splitRes = await syncCatalogToOpfs({ opfsRoot: splitDir.root, fetchImpl: splitFetch });
+      expect(splitRes.downloaded).toBe(true);
+      expect(splitDir.files.get('food-catalog.db')).toEqual(fakeDbBytes);
+
+      // Case C: Zero-byte chunk mid-stream does NOT stall replayStream pull()
+      const zeroChunkDir = createMemoryOpfsDir();
+      const zeroChunkFetch = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/foods/manifest')) {
+          return new Response(JSON.stringify({ ...SAMPLE_MANIFEST, rawBytes: fakeDbBytes.byteLength }), {
+            status: 200,
+          });
+        }
+        let step = 0;
+        const parts = [gzipped.subarray(0, 4), new Uint8Array(0), gzipped.subarray(4)];
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (step >= parts.length) {
+                controller.close();
+                return;
+              }
+              controller.enqueue(parts[step++]);
+            },
+          }),
+          { status: 200 }
+        );
+      });
+
+      const zeroChunkRes = await Promise.race([
+        syncCatalogToOpfs({ opfsRoot: zeroChunkDir.root, fetchImpl: zeroChunkFetch }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Stream pull stalled on 0-byte chunk')), 1000)
+        ),
+      ]);
+      expect(zeroChunkRes.downloaded).toBe(true);
+      expect(zeroChunkDir.files.get('food-catalog.db')).toEqual(fakeDbBytes);
+    });
+
+    it('uses manifest.catalogUrl when provided instead of /api/foods/catalog', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const fakeDbBytes = new Uint8Array([0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x00]);
+      const gzipped = new Uint8Array(gzipSync(fakeDbBytes));
+      const { root } = createMemoryOpfsDir();
+      const manifestWithUrl = {
+        ...SAMPLE_MANIFEST,
+        rawBytes: fakeDbBytes.byteLength,
+        catalogUrl: '/data/food-catalog.db.gz?v=abc123def456',
+      };
+
+      const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/foods/manifest') {
+          return new Response(JSON.stringify(manifestWithUrl), { status: 200 });
+        }
+        if (url === '/data/food-catalog.db.gz?v=abc123def456') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(gzipped);
+                controller.close();
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      });
+
+      const res = await syncCatalogToOpfs({ opfsRoot: root, fetchImpl: fetchMock });
+      expect(res.downloaded).toBe(true);
+      expect(fetchMock).toHaveBeenCalledWith('/data/food-catalog.db.gz?v=abc123def456');
+      expect(fetchMock).not.toHaveBeenCalledWith('/api/foods/catalog');
+    });
+
+    it('contains no typeof window references in catalog-worker.ts that Turbopack would constant-fold', async () => {
+      const fs = await import('node:fs/promises');
+      const path = await import('node:path');
+      const src = await fs.readFile(
+        path.resolve(process.cwd(), 'src/lib/foods/catalog-worker.ts'),
+        'utf8'
+      );
+      expect(src).not.toMatch(/typeof\s+window/);
     });
   });
 

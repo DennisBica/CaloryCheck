@@ -62,21 +62,22 @@ describe('Task 13: Manifest, Service Worker & PwaRegister', () => {
   });
 
   describe('public/sw.js Service Worker file', () => {
-    it('implements required offline caching strategies and precache list (v3 with /trends & food-catalog.db.gz)', () => {
+    it('implements required offline caching strategies and precache list (v5 with /wasm/sqlite3.wasm & network-only 21MB catalog archive)', () => {
       const swPath = path.resolve(process.cwd(), 'public/sw.js');
       expect(fs.existsSync(swPath)).toBe(true);
       const sw = fs.readFileSync(swPath, 'utf-8');
 
       // Version bump
-      expect(sw).toContain("CACHE_NAME = 'opencalory-v4'");
+      expect(sw).toContain("CACHE_NAME = 'opencalory-v5'");
 
-      // Precache assets
+      // Precache assets: includes /wasm/sqlite3.wasm, excludes 21MB /data/food-catalog.db.gz (persisted in OPFS)
       const precacheMatch = sw.match(/const\s+PRECACHE_ASSETS\s*=\s*\[([\s\S]*?)\]/);
       expect(precacheMatch).not.toBeNull();
       const precacheBlock = precacheMatch![1];
       expect(precacheBlock).toContain("'/trends'");
       expect(precacheBlock).toContain("'/data/catalog-manifest.json'");
-      expect(precacheBlock).toContain("'/data/food-catalog.db.gz'");
+      expect(precacheBlock).toContain("'/wasm/sqlite3.wasm'");
+      expect(precacheBlock).not.toContain("'/data/food-catalog.db.gz'");
       expect(precacheBlock).toContain("'/icons/icon-192.png'");
       expect(precacheBlock).toContain("'/icons/icon-512.png'");
       expect(precacheBlock).toContain("'/manifest.webmanifest'");
@@ -85,22 +86,17 @@ describe('Task 13: Manifest, Service Worker & PwaRegister', () => {
       expect(sw).toMatch(/skipWaiting/);
       expect(sw).toMatch(/clients\.claim/);
 
-      // Routing strategies: verify cache-first branch covers food-catalog.db.gz (not catalog-manifest.json)
-      const cacheFirstMatch = sw.match(/const\s+CACHE_FIRST_DATA_PATHS\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)/);
-      expect(cacheFirstMatch).not.toBeNull();
-      const cacheFirstBlock = cacheFirstMatch![1];
-      expect(cacheFirstBlock).toContain("'/data/food-catalog.db.gz'");
-      expect(cacheFirstBlock).not.toContain("'/data/catalog-manifest.json'");
-
       const fetchBlock = sw.slice(sw.indexOf("addEventListener('fetch'"));
       expect(fetchBlock).toMatch(/\/api\//); // network-only for api
-      expect(sw).toContain('/data/catalog-manifest.json');
-      expect(sw).toContain('/data/food-catalog.db.gz');
+      expect(fetchBlock).toContain('/data/food-catalog.db.gz'); // network-only for 21MB archive
 
-      // Execute SW fetch handler in isolation to prove cache-first serves /data/food-catalog.db.gz
+      // Execute SW fetch handler in isolation to prove cache-first serves /wasm/sqlite3.wasm
       const listeners: Record<string, (event: unknown) => void> = {};
-      const cachedCatalogResponse = { ok: true, status: 200, id: 'cached-catalog' };
-      const cachesMatchMock = vi.fn().mockResolvedValue(cachedCatalogResponse);
+      const cachedWasmResponse = { ok: true, status: 200, id: 'cached-wasm' };
+      const cacheHandle = {
+        match: vi.fn().mockResolvedValue(cachedWasmResponse),
+        put: vi.fn().mockResolvedValue(undefined),
+      };
       const fetchMock = vi.fn();
 
       const swRunner = new Function(
@@ -120,20 +116,25 @@ describe('Task 13: Manifest, Service Worker & PwaRegister', () => {
       };
       swRunner(
         fakeSelf,
-        { match: cachesMatchMock, open: vi.fn(), keys: vi.fn().mockResolvedValue([]) },
+        {
+          match: vi.fn(),
+          open: vi.fn().mockResolvedValue(cacheHandle),
+          keys: vi.fn().mockResolvedValue([]),
+        },
         fetchMock,
         URL
       );
 
       let respondedPromise: Promise<unknown> | undefined;
       listeners.fetch({
-        request: { method: 'GET', url: 'https://opencalory.test/data/food-catalog.db.gz' },
+        request: { method: 'GET', url: 'https://opencalory.test/wasm/sqlite3.wasm' },
         respondWith: (p: Promise<unknown>) => {
           respondedPromise = p;
         },
+        waitUntil: vi.fn(),
       });
       expect(respondedPromise).toBeDefined();
-      return expect(respondedPromise).resolves.toBe(cachedCatalogResponse).then(() => {
+      return expect(respondedPromise).resolves.toBe(cachedWasmResponse).then(() => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
     });

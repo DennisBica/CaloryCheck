@@ -30,7 +30,14 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const catalogItems = await searchServerCatalog(q, { limit, region });
+  let catalogItems: Awaited<ReturnType<typeof searchServerCatalog>> = [];
+  let catalogError: string | undefined;
+  try {
+    catalogItems = await searchServerCatalog(q, { limit, region });
+  } catch (err) {
+    console.error('Server catalog search failed:', err);
+    catalogError = 'Server catalog temporarily unavailable.';
+  }
 
   if (!includeOnline) {
     const items = deduplicateSearchResults(catalogItems).slice(0, limit);
@@ -38,6 +45,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       {
         items,
         source: 'catalog' as const,
+        ...(catalogError ? { partialError: catalogError } : {}),
         providersUsed: ['catalog'],
       },
       {
@@ -56,12 +64,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const merged = deduplicateSearchResults([...catalogItems, ...liveResult.items]).slice(0, limit);
   const providersUsed = ['catalog', ...liveResult.providersUsed];
+  const combinedPartialError = [catalogError, liveResult.partialError].filter(Boolean).join(' ');
 
   return NextResponse.json(
     {
       items: merged,
       source: 'catalog+live' as const,
-      ...(liveResult.partialError ? { partialError: liveResult.partialError } : {}),
+      ...(combinedPartialError ? { partialError: combinedPartialError } : {}),
       providersUsed,
     },
     {

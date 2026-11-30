@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { NextRequest, NextResponse } from 'next/server';
-import { getActiveCatalogGzipPath } from '@/lib/foods/server-catalog';
+import { getActiveCatalogGzipPath } from '@/lib/foods/catalog-paths';
 
 export const runtime = 'nodejs';
 

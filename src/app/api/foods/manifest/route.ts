@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getActiveCatalogManifest } from '@/lib/foods/server-catalog';
+import { getActiveCatalogManifest } from '@/lib/foods/catalog-paths';
 
 export const runtime = 'nodejs';
 

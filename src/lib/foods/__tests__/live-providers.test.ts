@@ -13,6 +13,7 @@ import {
   type CatalogFoodInput,
   type CatalogManifest,
 } from '../catalog-schema';
+import * as serverCatalog from '../server-catalog';
 import { resetServerCatalogCache } from '../server-catalog';
 import {
   getConfiguredLiveProviders,
@@ -449,6 +450,57 @@ describe('live-providers and unified food API routes', () => {
 
       // The distinct branded salted egg should be preserved
       expect(body.items.some((i) => i.name.includes('Century Salted Egg'))).toBe(true);
+    });
+
+    it('returns HTTP 200 gracefully when searchServerCatalog throws (both online=0 and online=1)', async () => {
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(serverCatalog, 'searchServerCatalog').mockRejectedValue(
+        new Error('ENOSPC: no space left on device')
+      );
+
+      // online=0: returns 200 with empty items and partialError instead of 500
+      const offlineReq = new NextRequest('http://localhost:3000/api/foods/search?q=egg');
+      const offlineRes = await searchRoute(offlineReq);
+      expect(offlineRes.status).toBe(200);
+      const offlineBody = (await offlineRes.json()) as {
+        items: unknown[];
+        partialError?: string;
+      };
+      expect(offlineBody.items).toEqual([]);
+      expect(offlineBody.partialError).toBeTruthy();
+
+      // online=1: still returns live provider results with HTTP 200
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('openfoodfacts.org')) {
+          return makeJsonResponse({
+            products: [
+              {
+                code: '4800016644899',
+                product_name: 'Century Salted Egg',
+                brands: 'Century',
+                nutriments: {
+                  'energy-kcal_100g': 185,
+                  proteins_100g: 13.0,
+                  carbohydrates_100g: 1.4,
+                  fat_100g: 14.0,
+                },
+              },
+            ],
+          });
+        }
+        return makeJsonResponse({ foods: [] });
+      });
+
+      const onlineReq = new NextRequest('http://localhost:3000/api/foods/search?q=egg&online=1');
+      const onlineRes = await searchRoute(onlineReq);
+      expect(onlineRes.status).toBe(200);
+      const onlineBody = (await onlineRes.json()) as {
+        items: Array<{ name: string }>;
+        partialError?: string;
+      };
+      expect(onlineBody.items.some((i) => i.name.includes('Century Salted Egg'))).toBe(true);
+      expect(consoleErrorSpy).toHaveBeenCalled();
     });
   });
 
