@@ -23,6 +23,9 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react", "motion"],
   },
+  outputFileTracingExcludes: {
+    "/api/foods/manifest": ["./public/data/food-catalog.db.gz"],
+  },
   outputFileTracingIncludes: {
     "/api/foods/manifest": ["./public/data/catalog-manifest.json"],
     "/api/foods/catalog": [
