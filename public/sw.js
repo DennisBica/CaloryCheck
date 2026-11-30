@@ -1,5 +1,5 @@
 // openCalory Vanilla PWA Service Worker (Zero-dependency, Next.js 16 Turbopack compatible)
-const CACHE_NAME = 'opencalory-v4';
+const CACHE_NAME = 'opencalory-v5';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -11,14 +11,10 @@ const PRECACHE_ASSETS = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/data/catalog-manifest.json',
-  '/data/food-catalog.db.gz',
+  '/wasm/sqlite3.wasm',
 ];
 
-const CACHE_FIRST_DATA_PATHS = new Set([
-  '/data/food-catalog.db.gz',
-]);
-
-// Install: precache app shell and SQLite food catalog, immediately activate
+// Install: precache app shell and SQLite WASM binary (OPFS handles the 21MB catalog archive), immediately activate
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -32,7 +28,7 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// Activate: clean up obsolete caches, claim active clients
+// Activate: clean up obsolete caches (including opencalory-v4's legacy 21MB catalog cache), claim active clients
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
@@ -60,11 +56,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. /api/*, Web Workers, and WASM binaries: Network-only (never intercepted/cached by SW)
+  // 1. /api/* and the 21MB compressed catalog archive: Network-only (OPFS persists the unpacked SQLite DB;
+  //    never duplicate 21MB into Cache Storage)
   if (
     url.pathname.startsWith('/api/') ||
-    event.request.destination === 'worker' ||
-    url.pathname.endsWith('.wasm')
+    url.pathname === '/data/food-catalog.db.gz'
   ) {
     event.respondWith(fetch(event.request));
     return;
@@ -89,21 +85,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Offline food catalog binary (/data/food-catalog.db.gz): Cache-first
-  if (CACHE_FIRST_DATA_PATHS.has(url.pathname)) {
+  // 2. WASM binaries and versioned/hashed Web Worker scripts: Cache-first (matched by full URL including
+  //    query/hash version so offline reloads boot the OPFS SQLite worker with zero network)
+  if (url.pathname.endsWith('.wasm') || event.request.destination === 'worker') {
     event.respondWith(
-      caches.match(event.request).then((cachedResponse) => {
-        if (cachedResponse) {
-          return cachedResponse;
-        }
-        return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(event.request).then((cachedResponse) => {
+          if (cachedResponse) {
+            return cachedResponse;
           }
-          return networkResponse;
-        });
-      })
+          return fetch(event.request).then((networkResponse) => {
+            if (networkResponse && networkResponse.status === 200) {
+              event.waitUntil(cache.put(event.request, networkResponse.clone()));
+            }
+            return networkResponse;
+          });
+        })
+      )
     );
     return;
   }
