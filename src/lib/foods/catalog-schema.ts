@@ -105,6 +105,7 @@ export interface CatalogManifest {
   gzipBytes: number;
   rawBytes: number;
   license: 'ODbL-1.0';
+  catalogUrl?: string;
 }
 
 const VALID_FOOD_ITEM_SOURCES = new Set<FoodItem['source']>([
