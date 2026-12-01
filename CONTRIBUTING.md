@@ -18,6 +18,7 @@ Before making changes, please keep these core principles in mind:
 
 - **Node.js 20+** (Node 22 LTS recommended)
 - **npm** (uses `package-lock.json`)
+- **Rust (`cargo` + `wasm32-unknown-unknown` target)** *(optional — only needed if modifying `tools/fts-ranker` or `tools/catalog-dedup`; prebuilt `public/wasm/fts-ranker.wasm` is committed for zero-setup builds)*
 
 ### Getting Started
 
@@ -69,6 +70,12 @@ npm run build
 
 # Rebuild the built-in offline SQLite FTS5 food catalog
 npm run food-db:build
+
+# Rebuild the Rust-WASM FTS5 search ranker (optional; requires rustup target wasm32-unknown-unknown)
+npm run rust:fts-ranker
+
+# Run Rust unit tests for the FTS5 ranker crate
+cargo test --manifest-path tools/fts-ranker/Cargo.toml
 ```
 
 ## Making Changes
