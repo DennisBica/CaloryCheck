@@ -14,6 +14,7 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "public/wasm/catalog-worker.js",
+    ".fast/**",
   ]),
 ]);
 

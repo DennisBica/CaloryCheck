@@ -53,6 +53,8 @@ macroai.db*
 
 # rust build artifacts
 /tools/catalog-dedup/target/
+/tools/fts-ranker/target/
+.fast/
 
 # AI agents & assistant artifacts
 AGENTS.md

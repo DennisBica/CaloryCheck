@@ -1,0 +1,18 @@
+[package]
+name = "fts-ranker"
+version = "0.1.0"
+edition = "2021"
+description = "High-speed WebAssembly FTS5 food search candidate scorer and ranker for openCalory"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+unicode-normalization = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
