@@ -1059,12 +1059,14 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
     expect(completionCall?.[1].attempt).toContain('gpt-4o-mini');
   });
 
-  it('enforces overall streaming hard cap (55s) across retries instead of resetting per attempt', async () => {
+  it('enforces overall streaming hard cap (240s) across retries instead of resetting per attempt', async () => {
     vi.useFakeTimers();
     try {
       process.env.AI_BASE_URL = 'https://api.openai.com/v1';
       process.env.AI_API_KEY = 'sk-test';
       process.env.AI_MODEL = 'gpt-4o';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+      delete process.env.AI_INACTIVITY_TIMEOUT_MS;
 
       const mockFetch = vi.fn().mockImplementation(
         (_url: unknown, init?: RequestInit) =>
@@ -1089,23 +1091,28 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
         [{ role: 'user', content: 'hanging stream' }],
         {
           stream: true,
-          initialTimeoutMs: 25_000,
-          stallTimeoutMs: 20_000,
+          initialTimeoutMs: 100_000,
+          stallTimeoutMs: 55_000,
         }
       ).catch((err) => {
         caughtError = err;
       });
 
-      // Advance exactly to the 55s hard cap ceiling; without a shared budget across retries,
-      // 3 x 25s + backoff (~76s) would still be hanging at 55s.
-      await vi.advanceTimersByTimeAsync(55_000);
+      // Advance to just before 240s — must still be active (proves 55s cap is gone)
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(caughtError).toBeNull();
+
+      // Advance the final 1ms to hit the 240s overall cap; without a shared budget across retries,
+      // 3 x 100s + backoff (~301s) would still be hanging at 240s.
+      await vi.advanceTimersByTimeAsync(1);
       await promise;
 
       expect(caughtError).toBeInstanceOf(AiServiceError);
       expect((caughtError as AiServiceError).status).toBe(504);
-      expect(Date.now() - startedAt).toBeLessThanOrEqual(55_000);
+      expect((caughtError as AiServiceError).message).toMatch(/maximum duration/i);
+      expect(Date.now() - startedAt).toBeLessThanOrEqual(240_000);
 
-      // Also verify a slow HTTP 400 response that consumes the 55s budget fails immediately
+      // Also verify a slow HTTP 400 response that consumes the 240s budget fails immediately
       // with 504 instead of resetting the ceiling for a 400-fallback retry.
       clearAiRuntimeCaches();
       let slow400Calls = 0;
@@ -1113,7 +1120,7 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
         'fetch',
         vi.fn().mockImplementation(async () => {
           slow400Calls++;
-          await new Promise((resolve) => setTimeout(resolve, 55_000));
+          await new Promise((resolve) => setTimeout(resolve, 240_000));
           return new Response('Unknown field: response_format', { status: 400 });
         })
       );
@@ -1121,12 +1128,12 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
       let fallbackBudgetError: unknown = null;
       const fallbackPromise = callVisionChatCompletionWithMeta(
         [{ role: 'user', content: 'slow 400' }],
-        { stream: true, initialTimeoutMs: 60_000 }
+        { stream: true, initialTimeoutMs: 250_000 }
       ).catch((err) => {
         fallbackBudgetError = err;
       });
 
-      await vi.advanceTimersByTimeAsync(55_000);
+      await vi.advanceTimersByTimeAsync(240_000);
       await fallbackPromise;
 
       expect(slow400Calls).toBe(1);
@@ -1194,6 +1201,307 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
     expect(sentBodies).toHaveLength(3);
     expect(sentBodies[2].stream).toBe(true);
     expect(sentBodies[2].response_format).toBeUndefined();
+  });
+
+  it('resolves default AI timeouts (240s overall / 55s inactivity), env overrides, invalid fallbacks, and 5s min clamp', () => {
+    delete process.env.AI_OVERALL_TIMEOUT_MS;
+    delete process.env.AI_INACTIVITY_TIMEOUT_MS;
+    expect(openaiCompat.getServerAiTimeouts()).toEqual({
+      overallTimeoutMs: 240_000,
+      inactivityTimeoutMs: 55_000,
+    });
+
+    process.env.AI_OVERALL_TIMEOUT_MS = '300000';
+    process.env.AI_INACTIVITY_TIMEOUT_MS = '90000';
+    expect(openaiCompat.getServerAiTimeouts()).toEqual({
+      overallTimeoutMs: 300_000,
+      inactivityTimeoutMs: 90_000,
+    });
+
+    process.env.AI_OVERALL_TIMEOUT_MS = 'abc';
+    process.env.AI_INACTIVITY_TIMEOUT_MS = '-100';
+    expect(openaiCompat.getServerAiTimeouts()).toEqual({
+      overallTimeoutMs: 240_000,
+      inactivityTimeoutMs: 55_000,
+    });
+
+    process.env.AI_OVERALL_TIMEOUT_MS = '0';
+    process.env.AI_INACTIVITY_TIMEOUT_MS = '1000';
+    expect(openaiCompat.getServerAiTimeouts()).toEqual({
+      overallTimeoutMs: 240_000,
+      inactivityTimeoutMs: 5_000,
+    });
+  });
+
+  it('allows an active 75s SSE stream to complete under default 240s overall and 55s inactivity limits', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'qwen-3.5-local';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+      delete process.env.AI_INACTIVITY_TIMEOUT_MS;
+
+      const encoder = new TextEncoder();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async () => {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"content":"{\\"items\\":["}}]}\n\n')
+                );
+              }, 25_000);
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"content":"{\\"name\\":\\"Burger\\"}"}}]}\n\n')
+                );
+              }, 50_000);
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"content":"]}"}}]}\n\n')
+                );
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                controller.close();
+              }, 75_000);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          });
+        })
+      );
+
+      const promise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'mcdonalds cheeseburger' }],
+        { stream: true }
+      );
+
+      await vi.advanceTimersByTimeAsync(75_000);
+      const result = await promise;
+      expect(result.content).toBe('{"items":[{"name":"Burger"}]}');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts with 504 stall error after 55s of mid-stream inactivity', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'qwen-3.5-local';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+      delete process.env.AI_INACTIVITY_TIMEOUT_MS;
+
+      const encoder = new TextEncoder();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async () => {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"{\\"items\\":["}}]}\n\n')
+              );
+              // Then stay silent indefinitely
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          });
+        })
+      );
+
+      let caughtError: unknown = null;
+      const promise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'stalled meal' }],
+        { stream: true }
+      ).catch((err) => {
+        caughtError = err;
+      });
+
+      await vi.advanceTimersByTimeAsync(54_999);
+      expect(caughtError).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await promise;
+
+      expect(caughtError).toBeInstanceOf(AiServiceError);
+      expect((caughtError as AiServiceError).status).toBe(504);
+      expect((caughtError as AiServiceError).message).toMatch(/stalled/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows a provider that ignores stream: true and delays headers 71s before returning buffered JSON', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'qwen-buffered';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+      delete process.env.AI_INACTIVITY_TIMEOUT_MS;
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(
+          (_url: unknown, init?: RequestInit) =>
+            new Promise<Response>((resolve, reject) => {
+              const sig = init?.signal;
+              const timer = setTimeout(() => {
+                resolve(
+                  new Response(
+                    JSON.stringify({
+                      choices: [{ message: { content: '{"items":[{"name":"Cheeseburger"}]}' } }],
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                  )
+                );
+              }, 71_000);
+              sig?.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  reject(sig.reason ?? new DOMException('Aborted', 'AbortError'));
+                },
+                { once: true }
+              );
+            })
+        )
+      );
+
+      const promise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'buffered cheeseburger' }],
+        { stream: true }
+      );
+
+      await vi.advanceTimersByTimeAsync(71_000);
+      const result = await promise;
+      expect(result.content).toBe('{"items":[{"name":"Cheeseburger"}]}');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces the 240s overall cap even when a chunk arrives at 230s and resets the 55s inactivity timer', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'qwen-slow';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+      delete process.env.AI_INACTIVITY_TIMEOUT_MS;
+
+      const encoder = new TextEncoder();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async () => {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const t of [40_000, 80_000, 120_000, 160_000, 200_000, 230_000]) {
+                setTimeout(() => {
+                  try {
+                    controller.enqueue(
+                      encoder.encode('data: {"choices":[{"delta":{"content":"a"}}]}\n\n')
+                    );
+                  } catch {
+                    // Stream may already be cancelled
+                  }
+                }, t);
+              }
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          });
+        })
+      );
+
+      const startedAt = Date.now();
+      let caughtError: unknown = null;
+      const promise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'never finishes' }],
+        { stream: true }
+      ).catch((err) => {
+        caughtError = err;
+      });
+
+      await vi.advanceTimersByTimeAsync(240_000);
+      await promise;
+
+      expect(caughtError).toBeInstanceOf(AiServiceError);
+      expect((caughtError as AiServiceError).status).toBe(504);
+      expect((caughtError as AiServiceError).message).toMatch(/maximum duration/i);
+      expect(Date.now() - startedAt).toBeLessThanOrEqual(240_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('invokes onActivity and resets inactivity timer on reasoning_content-only SSE frames', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'qwen-thinking';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+      delete process.env.AI_INACTIVITY_TIMEOUT_MS;
+
+      const encoder = new TextEncoder();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async () => {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"step 1"}}]}\n\n')
+                );
+              }, 35_000);
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"step 2"}}]}\n\n')
+                );
+              }, 65_000);
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"content":"{\\"items\\":[]}"}}]}\n\n')
+                );
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                controller.close();
+              }, 70_000);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          });
+        })
+      );
+
+      let activityCount = 0;
+      const promise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'thinking meal' }],
+        {
+          stream: true,
+          onActivity: () => {
+            activityCount += 1;
+          },
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(70_000);
+      const result = await promise;
+      expect(result.content).toBe('{"items":[]}');
+      expect(activityCount).toBeGreaterThanOrEqual(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
