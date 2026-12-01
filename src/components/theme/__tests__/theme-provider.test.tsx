@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ThemeProvider, useTheme } from '../theme-provider';
 import { ThemeSwitcher } from '../theme-switcher';
@@ -124,5 +124,48 @@ describe('ThemeProvider', () => {
     });
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.classList.contains('light')).toBe(false);
+  });
+
+  it('persists theme in-session via in-memory fallback when localStorage throws', () => {
+    const getItemSpy = vi
+      .spyOn(Storage.prototype, 'getItem')
+      .mockImplementation(() => {
+        throw new Error('SecurityError: storage denied');
+      });
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new Error('SecurityError: storage denied');
+      });
+
+    try {
+      const { unmount } = render(
+        <ThemeProvider storageKey="test-restricted-iframe-theme">
+          <ThemeConsumer />
+        </ThemeProvider>
+      );
+
+      expect(screen.getByTestId('theme')).toHaveTextContent('dark');
+
+      act(() => {
+        fireEvent.click(screen.getByText('Set Light'));
+      });
+
+      expect(screen.getByTestId('theme')).toHaveTextContent('light');
+      expect(screen.getByTestId('resolvedTheme')).toHaveTextContent('light');
+      expect(document.documentElement.classList.contains('light')).toBe(true);
+      unmount();
+
+      // Re-mounting within the same session retains the in-memory fallback theme
+      render(
+        <ThemeProvider storageKey="test-restricted-iframe-theme">
+          <ThemeConsumer />
+        </ThemeProvider>
+      );
+      expect(screen.getByTestId('theme')).toHaveTextContent('light');
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 });

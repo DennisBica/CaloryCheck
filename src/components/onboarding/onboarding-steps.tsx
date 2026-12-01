@@ -67,6 +67,7 @@ export interface OnboardingStepWelcomeProps {
   unitSystem: UnitSystem;
   isLocalOnly: boolean;
   isLockedByServer: boolean;
+  isCheckingLocalOnly?: boolean;
   allowOnlineFoodSearch: boolean;
   onSelectUnitSystem: (unit: UnitSystem) => void;
   onSetLocalOnly: (enabled: boolean) => void;
@@ -79,6 +80,7 @@ export function OnboardingStepWelcome({
   unitSystem,
   isLocalOnly,
   isLockedByServer,
+  isCheckingLocalOnly = false,
   allowOnlineFoodSearch,
   onSelectUnitSystem,
   onSetLocalOnly,
@@ -176,11 +178,12 @@ export function OnboardingStepWelcome({
               whileTap={noMotion ? undefined : { scale: 0.98 }}
               transition={SPRING_SNAPPY}
               aria-pressed={!isLocalOnly}
+              disabled={isCheckingLocalOnly}
               onClick={() => {
                 triggerHaptic(6);
                 onSetLocalOnly(false);
               }}
-              className={`touch-target text-left rounded-2xl p-3.5 border transition-colors ${
+              className={`touch-target text-left rounded-2xl p-3.5 border transition-colors disabled:opacity-60 ${
                 !isLocalOnly
                   ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
                   : 'bg-surface-sub/60 border-border/60 hover:border-border-focus'
@@ -214,11 +217,12 @@ export function OnboardingStepWelcome({
               whileTap={noMotion ? undefined : { scale: 0.98 }}
               transition={SPRING_SNAPPY}
               aria-pressed={isLocalOnly}
+              disabled={isCheckingLocalOnly}
               onClick={() => {
                 triggerHaptic(6);
                 onSetLocalOnly(true);
               }}
-              className={`touch-target text-left rounded-2xl p-3.5 border transition-colors ${
+              className={`touch-target text-left rounded-2xl p-3.5 border transition-colors disabled:opacity-60 ${
                 isLocalOnly
                   ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
                   : 'bg-surface-sub/60 border-border/60 hover:border-border-focus'

@@ -23,6 +23,7 @@ const DEFAULT_THEME: Theme = "dark";
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 const themeListeners = new Set<() => void>();
+const fallbackThemeStore = new Map<string, Theme>();
 
 function notifyThemeListeners() {
   for (const listener of themeListeners) {
@@ -32,6 +33,10 @@ function notifyThemeListeners() {
 
 function readStoredTheme(storageKey: string, fallback: Theme): Theme {
   if (typeof window === "undefined") return fallback;
+  const fallbackSaved = fallbackThemeStore.get(storageKey);
+  if (fallbackSaved) {
+    return fallbackSaved;
+  }
   try {
     const saved = window.localStorage.getItem(storageKey);
     if (saved === "dark" || saved === "light" || saved === "system") {
@@ -170,9 +175,11 @@ export function ThemeProvider({
   const setTheme = useCallback(
     (newTheme: Theme) => {
       try {
-        localStorage.setItem(storageKey, newTheme);
+        window.localStorage.setItem(storageKey, newTheme);
+        fallbackThemeStore.delete(storageKey);
       } catch {
-        // localStorage unavailable
+        // localStorage unavailable (restricted iframe / quota)
+        fallbackThemeStore.set(storageKey, newTheme);
       }
       applyThemeClass(resolveTheme(newTheme), true);
       notifyThemeListeners();

@@ -6,6 +6,8 @@ import { ArrowRight, ChevronLeft } from 'lucide-react';
 import { db } from '@/lib/db/opencalory-db';
 import { isCloudSyncEnabled, syncWithCentralDb } from '@/lib/db/cloud-sync';
 import { useLocalOnlyConfig } from '@/lib/config/local-only';
+import { disableLocalOnlyWithSessionCheck } from '@/lib/config/local-only-client';
+import { useLoggerStore } from '@/stores/logger-store';
 import {
   cmToFeetInches,
   feetInchesToCm,
@@ -119,6 +121,7 @@ export function OnboardingWizard({
   });
   const [showQuickTweak, setShowQuickTweak] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isCheckingSyncSession, setIsCheckingSyncSession] = useState(false);
 
   const hasNativeShowModal =
     typeof HTMLDialogElement !== 'undefined' &&
@@ -235,6 +238,23 @@ export function OnboardingWizard({
       setHeightInInput(String(inches));
     } else {
       setHeightCmInput(formatCmForInput(draft.heightCm));
+    }
+  };
+
+  const handleSetLocalOnly = async (enabled: boolean) => {
+    if (isLockedByServer || isCheckingSyncSession) return;
+    if (enabled) {
+      setLocalOnly(true);
+      useLoggerStore.getState().setSyncAuthLocked(false);
+      return;
+    }
+    if (!isLocalOnly) return;
+
+    setIsCheckingSyncSession(true);
+    try {
+      await disableLocalOnlyWithSessionCheck();
+    } finally {
+      setIsCheckingSyncSession(false);
     }
   };
 
@@ -493,7 +513,7 @@ export function OnboardingWizard({
       await db.userGoals.put(skipped);
       markOnboardingDismissedLocally();
       clearOnboardingDraft();
-      if (isCloudSyncEnabled()) {
+      if (isCloudSyncEnabled() && !useLoggerStore.getState().syncAuthLocked) {
         void syncWithCentralDb(db).catch(() => {});
       }
       onClose();
@@ -516,7 +536,7 @@ export function OnboardingWizard({
       await db.userGoals.put(nextGoals);
       clearOnboardingDraft();
       clearOnboardingDismissedLocally();
-      if (isCloudSyncEnabled()) {
+      if (isCloudSyncEnabled() && !useLoggerStore.getState().syncAuthLocked) {
         void syncWithCentralDb(db).catch(() => {});
       }
       onClose();
@@ -643,9 +663,10 @@ export function OnboardingWizard({
                   unitSystem={draft.unitSystem}
                   isLocalOnly={isLocalOnly}
                   isLockedByServer={isLockedByServer}
+                  isCheckingLocalOnly={isCheckingSyncSession}
                   allowOnlineFoodSearch={allowOnlineFoodSearch}
                   onSelectUnitSystem={handleSelectUnitSystem}
-                  onSetLocalOnly={setLocalOnly}
+                  onSetLocalOnly={(enabled) => void handleSetLocalOnly(enabled)}
                   onSetAllowOnlineFoodSearch={setAllowOnlineFoodSearch}
                 />
               ) : draft.step === 2 ? (

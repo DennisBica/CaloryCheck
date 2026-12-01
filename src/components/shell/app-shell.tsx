@@ -244,7 +244,11 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
     let cancelled = false;
 
     async function initData() {
-      if (!isLocalOnly && isCloudSyncEnabled()) {
+      if (
+        !isLocalOnly &&
+        !useLoggerStore.getState().syncAuthLocked &&
+        isCloudSyncEnabled()
+      ) {
         await syncWithCentralDb(db).catch((err) => {
           console.error("Central DB sync warning:", err);
         });
@@ -256,14 +260,18 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
 
     void initData();
 
-    if (isLocalOnly || !isCloudSyncEnabled()) {
+    if (isLocalOnly || syncAuthLocked || !isCloudSyncEnabled()) {
       return () => {
         cancelled = true;
       };
     }
 
     const handleVisibility = () => {
-      if (document.visibilityState === "visible" && isCloudSyncEnabled()) {
+      if (
+        document.visibilityState === "visible" &&
+        !useLoggerStore.getState().syncAuthLocked &&
+        isCloudSyncEnabled()
+      ) {
         syncWithCentralDb(db).catch(() => {});
       }
     };
@@ -275,7 +283,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
       window.removeEventListener("focus", handleVisibility);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [isLocalOnly]);
+  }, [isLocalOnly, syncAuthLocked]);
 
   const handleAction = (action: QuickActionType) => {
     triggerHaptic(8);

@@ -243,7 +243,7 @@ Because Vercel Functions have an ephemeral filesystem, pair Vercel with a free [
 
 ## Environment Variables Reference
 
-All variables are **server-side only** and **optional**. Copy `.env.example` to `.env.local` (Node.js) or `.env` (Docker) to configure them.
+All variables are **optional**, and all except `NEXT_PUBLIC_LOCAL_ONLY` are **server-side only** (`NEXT_PUBLIC_LOCAL_ONLY` is an optional build-time client flag, while runtime `LOCAL_ONLY=true` is server-side). Copy `.env.example` to `.env.local` (Node.js) or `.env` (Docker) to configure them.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |

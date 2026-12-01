@@ -786,11 +786,14 @@ export function AppleHealthShortcutCard() {
                   , and send Request Body as{' '}
                   <code className="font-mono text-[10px]">JSON</code> with{' '}
                   <code className="font-mono text-[10px]">weight_kg</code> (or{' '}
-                  <code className="font-mono text-[10px]">weight_lb</code>) and{' '}
+                  <code className="font-mono text-[10px]">weight_lb</code>),{' '}
                   <code className="font-mono text-[10px]">
                     tz: &quot;{timeZone}&quot;
                   </code>
-                  .
+                  , and{' '}
+                  <code className="font-mono text-[10px]">recorded_at</code>{' '}
+                  (from <code className="font-mono text-[10px]">Start Date</code>{' '}
+                  as ISO-8601).
                 </li>
                 <li>
                   <span className="text-foreground font-medium">

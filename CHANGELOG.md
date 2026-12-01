@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **UTF-8 Encoding Hygiene**: Repaired double-encoded mojibake punctuation across 17 source/test files and added an automated regression test (`src/__tests__/encoding-hygiene.test.ts`).
 - **Cloud Sync Ephemeral Guard & Sanitized Error Logging**: Blocked accidental writes to ephemeral `/tmp` storage on Vercel when Turso is unconfigured, and upgraded `/api/db/sync` error logs with sanitized libSQL cause chains, `err.code`, and redacted `ZodError` summaries.
 - **Reverse-Proxy Session Auth Hardening**: Added `OPENCALORY_PUBLIC_ORIGIN` validation and proxy-aware `Secure` cookie detection (`hasValidRequestOrigin`, `shouldUseSecureCookie`) on `/api/auth/sync-session`.
-- **Open Food Facts Resilience**: Added graceful degradation on OFF 5xx/timeout errors with transparent USDA fallback and clean empty-result handling.
+- **Open Food Facts Resilience**: Added automatic fallback on legacy OFF 5xx/timeout errors to the `search.openfoodfacts.org` Search-a-licious index (with Lucene query escaping) followed by bounded `v2/product` detail lookups (up to 6 valid non-obsolete barcodes) and clean empty-result handling.
 - **React 19 Hook Purity & Lint Compliance**: Eliminated all `react-hooks/set-state-in-effect` and `react-hooks/refs` errors across `TrendsPage`, `ThemeProvider`, `InfoPopover`, and `AnimatedNumber`.
 
 ### Changed

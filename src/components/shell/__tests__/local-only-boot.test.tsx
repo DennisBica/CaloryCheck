@@ -12,11 +12,13 @@ import {
   cleanup,
 } from '@testing-library/react';
 import { AppBootGate } from '../app-boot-gate';
+import { AppShell } from '../app-shell';
 import { QuickActionDock } from '../quick-action-dock';
 import { CommandPalette } from '../command-palette';
 import { RuntimeConfigProvider } from '@/components/config/runtime-config-provider';
 import { ThemeProvider } from '@/components/theme/theme-provider';
 import { LocalOnlyCard } from '@/components/settings/local-only-card';
+import { OnboardingWizard } from '@/components/onboarding/onboarding-wizard';
 import SettingsPage from '@/app/settings/page';
 import {
   FoodSearchDrawer,
@@ -26,6 +28,7 @@ import { CustomFoodModal } from '@/components/recipes/custom-food-modal';
 import { AddBarcodeProductModal } from '@/components/scanner/add-barcode-product-modal';
 import { lookupBarcodeWaterfall } from '@/hooks/use-barcode-lookup';
 import { useLoggerStore } from '@/stores/logger-store';
+import { setCloudSyncEnabledForTests } from '@/lib/db/cloud-sync';
 import {
   isUserLocalOnly,
   isLocalOnlyMode,
@@ -62,6 +65,7 @@ describe('Local-Only Mode boot bypass, settings re-auth, and UI gating', () => {
     setServerLocalOnlyFlag(false);
     setUserLocalOnly(false);
     setAllowOnlineFoodSearchInLocalOnly(false);
+    setCloudSyncEnabledForTests(false);
     window.localStorage.clear();
     clearOnlineSearchCache();
     useLoggerStore.setState({
@@ -83,6 +87,7 @@ describe('Local-Only Mode boot bypass, settings re-auth, and UI gating', () => {
     setServerLocalOnlyFlag(false);
     setUserLocalOnly(false);
     setAllowOnlineFoodSearchInLocalOnly(false);
+    setCloudSyncEnabledForTests(false);
     window.localStorage.clear();
   });
 
@@ -254,6 +259,130 @@ describe('Local-Only Mode boot bypass, settings re-auth, and UI gating', () => {
     expect(onlineToggle).toHaveAttribute('aria-checked', 'false');
 
     fireEvent.click(localToggle);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/auth/sync-session',
+        expect.objectContaining({ method: 'GET', cache: 'no-store' })
+      );
+      expect(useLoggerStore.getState().syncAuthLocked).toBe(true);
+      expect(isLocalOnlyMode()).toBe(false);
+    });
+  });
+
+  it('Review Focus #3: AppShell does NOT call /api/db/sync when syncAuthLocked is true on Local-Only toggle-off or focus/visibilitychange, and resumes syncing after unlock', async () => {
+    setCloudSyncEnabledForTests(true);
+    setUserLocalOnly(true);
+    useLoggerStore.setState({ syncAuthLocked: false });
+
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/sync-session') {
+        return new Response(
+          JSON.stringify({ authRequired: true, authenticated: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/db/sync') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            configured: true,
+            mode: 'local',
+            label: 'Local SQLite',
+            tables: {},
+            counts: {
+              foodLogs: 0,
+              foodsCache: 0,
+              customRecipes: 0,
+              userGoals: 0,
+              weightLogs: 0,
+              pinnedFoods: 0,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <AppShell>
+        <LocalOnlyCard />
+      </AppShell>
+    );
+
+    const getSyncCalls = () =>
+      fetchMock.mock.calls.filter(([req]) => String(req).includes('/api/db/sync'));
+
+    // While Local-Only Mode is active, AppShell never calls /api/db/sync
+    expect(getSyncCalls()).toHaveLength(0);
+
+    // Toggle Local-Only OFF while unauthenticated
+    fireEvent.click(screen.getByRole('switch', { name: /local-only mode/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/auth/sync-session',
+        expect.objectContaining({ method: 'GET', cache: 'no-store' })
+      );
+      expect(useLoggerStore.getState().syncAuthLocked).toBe(true);
+      expect(isLocalOnlyMode()).toBe(false);
+      expect(screen.getByTestId('sync-auth-modal')).toBeInTheDocument();
+    });
+
+    // Still zero calls to /api/db/sync after toggling off
+    expect(getSyncCalls()).toHaveLength(0);
+
+    // Window focus and visibilitychange while syncAuthLocked === true MUST NOT call /api/db/sync
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(getSyncCalls()).toHaveLength(0);
+
+    // Once unlocked (syncAuthLocked: true -> false), AppShell resumes syncing cleanly
+    act(() => {
+      useLoggerStore.getState().setSyncAuthLocked(false);
+    });
+
+    await waitFor(() => {
+      expect(getSyncCalls().length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('Review Focus #3: OnboardingWizard Step 1 switching from Local-Only to Standard Mode checks /api/auth/sync-session and locks syncAuthLocked when unauthenticated', async () => {
+    setUserLocalOnly(true);
+    useLoggerStore.setState({ syncAuthLocked: false });
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ authRequired: true, authenticated: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<OnboardingWizard open onClose={vi.fn()} />);
+
+    const localBtn = screen.getByRole('button', { name: /local-only mode/i });
+    const standardBtn = screen.getByRole('button', { name: /standard mode/i });
+    expect(localBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(standardBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(standardBtn);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

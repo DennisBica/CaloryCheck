@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Globe, HardDrive, Loader2, Lock } from "lucide-react";
 import { useLocalOnlyConfig } from "@/lib/config/local-only";
+import { disableLocalOnlyWithSessionCheck } from "@/lib/config/local-only-client";
 import { useLoggerStore } from "@/stores/logger-store";
 import { triggerHaptic } from "@/lib/motion";
 
@@ -31,26 +32,9 @@ export function LocalOnlyCard() {
     // so bypassing a SYNC_ACCESS_KEY lock screen cannot let sync fire 401s.
     setIsCheckingSession(true);
     try {
-      const res = await fetch("/api/auth/sync-session", {
-        method: "GET",
-        cache: "no-store",
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          authRequired?: boolean;
-          authenticated?: boolean;
-        };
-        if (data.authRequired && !data.authenticated) {
-          useLoggerStore.getState().setSyncAuthLocked(true);
-        } else {
-          useLoggerStore.getState().setSyncAuthLocked(false);
-        }
-      }
-    } catch {
-      // Offline or unreachable: leave syncAuthLocked untouched so offline usage keeps working
+      await disableLocalOnlyWithSessionCheck();
     } finally {
       setIsCheckingSession(false);
-      setLocalOnly(false);
     }
   };
 
