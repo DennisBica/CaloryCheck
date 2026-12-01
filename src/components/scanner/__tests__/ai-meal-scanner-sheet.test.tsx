@@ -1182,4 +1182,106 @@ describe('Task 10: AI Meal Scanner Sheet & HITL Review', () => {
       process.env.SYNC_ACCESS_KEY = prevEnv.SYNC_ACCESS_KEY;
     }
   });
+
+  test('preserves active meal scan stream when a cancelled first request settles after rapid Cancel + resubmit', async () => {
+    let rejectFirstFetch!: (reason?: unknown) => void;
+    const firstFetchPromise = new Promise<Response>((_, reject) => {
+      rejectFirstFetch = reject;
+    });
+
+    const encoder = new TextEncoder();
+    let secondStreamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const secondStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        secondStreamController = controller;
+      },
+    });
+
+    let callCount = 0;
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/ai/meal-scan')) {
+        callCount += 1;
+        if (callCount === 1) {
+          return firstFetchPromise;
+        }
+        return new Response(secondStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    render(<AiMealScannerSheet open date="2026-11-14" mealSlot="lunch" onClose={() => {}} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /describe meal/i }));
+    fireEvent.change(screen.getByPlaceholderText(/2 boiled eggs, 150g white rice/i), {
+      target: { value: '200g grilled chicken and rice' },
+    });
+
+    const analyzeBtn = screen.getByRole('button', { name: /analyze meal/i });
+    fireEvent.click(analyzeBtn);
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('meal-scan-progress')).toBeInTheDocument();
+    });
+
+    // Cancel first scan and immediately resubmit before first promise settles
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    expect(analyzeBtn).not.toBeDisabled();
+
+    fireEvent.click(analyzeBtn);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('meal-scan-progress')).toBeInTheDocument();
+    });
+    expect(analyzeBtn).toBeDisabled();
+
+    // Settle first cancelled scan with a non-DOMException AbortError
+    const delayedAbortErr = new Error('Aborted');
+    delayedAbortErr.name = 'AbortError';
+    rejectFirstFetch(delayedAbortErr);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Second scan must remain active and progress pill intact
+    expect(analyzeBtn).toBeDisabled();
+    expect(screen.getByTestId('meal-scan-progress')).toBeInTheDocument();
+
+    secondStreamController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ type: 'progress', phase: 'receiving_output', chunks: 3 })}\n\n`
+      )
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('meal-scan-progress')).toHaveTextContent(/3 chunks/i);
+    });
+    expect(analyzeBtn).toBeDisabled();
+
+    secondStreamController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({
+          type: 'result',
+          data: {
+            items: [
+              {
+                name: 'Grilled Chicken Breast',
+                grams: 200,
+                per100g: { calories: 165, protein: 31, carbs: 0, fat: 3.6, fiber: 0 },
+              },
+            ],
+          },
+        })}\n\n`
+      )
+    );
+    secondStreamController!.close();
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /review ai meal/i })).toBeInTheDocument();
+      expect(screen.getByText('Grilled Chicken Breast')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/aborted/i)).not.toBeInTheDocument();
+  });
 });

@@ -258,6 +258,7 @@ export function AiMealScannerSheet({
 
   const shouldSpeculate = enableSpeculativeScan ?? process.env.NODE_ENV !== 'test';
   const scanCacheRef = useRef<Map<string, AiDraftItem[]>>(new Map());
+  const analyzeRequestIdRef = useRef(0);
   const inFlightScanRef = useRef<{
     key: string;
     promise: Promise<AiDraftItem[]>;
@@ -539,6 +540,7 @@ export function AiMealScannerSheet({
   // Abort in-flight requests when sheet closes or unmounts
   useEffect(() => {
     if (!open && inFlightScanRef.current) {
+      analyzeRequestIdRef.current += 1;
       inFlightScanRef.current.controller.abort();
       inFlightScanRef.current = null;
     }
@@ -546,6 +548,7 @@ export function AiMealScannerSheet({
 
   useEffect(() => {
     return () => {
+      analyzeRequestIdRef.current += 1;
       if (inFlightScanRef.current) {
         inFlightScanRef.current.controller.abort();
         inFlightScanRef.current = null;
@@ -753,6 +756,7 @@ export function AiMealScannerSheet({
     const effectiveImage = inputMode === 'text' ? null : imageDataUrl;
     if (!effectiveImage && !trimmedContext) return;
 
+    const requestId = ++analyzeRequestIdRef.current;
     setIsAnalyzing(true);
     setScanPhase('connecting');
     setScanChunks(0);
@@ -760,6 +764,9 @@ export function AiMealScannerSheet({
 
     try {
       const itemsWithIds = await executeMealScan(effectiveImage, trimmedContext, false);
+      if (analyzeRequestIdRef.current !== requestId) {
+        return;
+      }
 
       setAiDraft({
         imageDataUrl: effectiveImage,
@@ -768,20 +775,29 @@ export function AiMealScannerSheet({
       });
       setIsRescanning(false);
     } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      const isAbortError =
+        analyzeRequestIdRef.current !== requestId ||
+        (err instanceof Error && err.name === 'AbortError') ||
+        (typeof err === 'object' &&
+          err !== null &&
+          (err as { name?: unknown }).name === 'AbortError');
+      if (isAbortError) {
         return;
       }
       const msg = err instanceof Error ? err.message : 'Failed to analyze meal';
       setScanError(msg);
     } finally {
-      setIsAnalyzing(false);
-      setScanPhase(null);
-      setScanChunks(0);
-      setRetryAttempt(0);
+      if (analyzeRequestIdRef.current === requestId) {
+        setIsAnalyzing(false);
+        setScanPhase(null);
+        setScanChunks(0);
+        setRetryAttempt(0);
+      }
     }
   };
 
   const handleCancelScan = () => {
+    analyzeRequestIdRef.current += 1;
     if (inFlightScanRef.current) {
       inFlightScanRef.current.controller.abort();
       inFlightScanRef.current = null;

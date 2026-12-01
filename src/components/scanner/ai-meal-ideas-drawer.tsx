@@ -223,6 +223,7 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
 
       const data = await consumeProgressStream<{ ideas?: AiMealIdea[]; error?: string }>(res, {
         onProgress: (phase, chunks) => {
+          if (abortControllerRef.current !== controller) return;
           setIdeasPhase(phase);
           if (typeof chunks === 'number') {
             setIdeasChunks(chunks);
@@ -230,13 +231,24 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
         },
       });
 
+      if (abortControllerRef.current !== controller || controller.signal.aborted) {
+        return;
+      }
+
       if (!Array.isArray(data?.ideas) || data.ideas.length === 0) {
         throw new Error('No meal ideas returned. Please try again.');
       }
 
       setIdeas(data.ideas as AiMealIdea[]);
     } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      const isAbortError =
+        controller.signal.aborted ||
+        abortControllerRef.current !== controller ||
+        (err instanceof Error && err.name === 'AbortError') ||
+        (typeof err === 'object' &&
+          err !== null &&
+          (err as { name?: unknown }).name === 'AbortError');
+      if (isAbortError) {
         return;
       }
       const errStatus =
@@ -258,10 +270,10 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
+        setIsGenerating(false);
+        setIdeasPhase(null);
+        setIdeasChunks(0);
       }
-      setIsGenerating(false);
-      setIdeasPhase(null);
-      setIdeasChunks(0);
     }
   };
 

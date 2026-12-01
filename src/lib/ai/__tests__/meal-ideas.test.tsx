@@ -805,5 +805,126 @@ describe('Task 12: AI Meal Ideas ("Fill My Remaining Macros")', () => {
       expect(screen.queryByTestId('meal-ideas-progress')).not.toBeInTheDocument();
       expect(generateBtn).not.toBeDisabled();
     });
+
+    it('preserves active stream state when a cancelled first request settles after rapid Cancel + resubmit', async () => {
+      let rejectFirstFetch!: (reason?: unknown) => void;
+      const firstFetchPromise = new Promise<Response>((_, reject) => {
+        rejectFirstFetch = reject;
+      });
+
+      const encoder = new TextEncoder();
+      let secondStreamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const secondStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          secondStreamController = controller;
+        },
+      });
+
+      let callCount = 0;
+      const fetchMock = vi.fn().mockImplementation(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          return firstFetchPromise;
+        }
+        return Promise.resolve(
+          new Response(secondStream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          })
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<AiMealIdeasDrawer open={true} date="2026-11-20" onClose={() => {}} />);
+
+      const generateBtn = screen.getByRole('button', { name: /generate meal ideas/i });
+      fireEvent.click(generateBtn);
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('meal-ideas-progress')).toBeInTheDocument();
+      });
+
+      // Cancel first request and immediately re-submit before first request settles
+      fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+      expect(generateBtn).not.toBeDisabled();
+
+      fireEvent.click(generateBtn);
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId('meal-ideas-progress')).toBeInTheDocument();
+      });
+      expect(generateBtn).toBeDisabled();
+
+      // Now settle the cancelled first request with a delayed abort error
+      const nonDomAbortErr = new Error('Aborted');
+      nonDomAbortErr.name = 'AbortError';
+      rejectFirstFetch(nonDomAbortErr);
+
+      // Wait a tick for first request's catch/finally to execute
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Second request must still be active and unaffected
+      expect(generateBtn).toBeDisabled();
+      expect(screen.getByTestId('meal-ideas-progress')).toBeInTheDocument();
+
+      secondStreamController!.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({ type: 'progress', phase: 'receiving_output', chunks: 2 })}\n\n`
+        )
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('meal-ideas-progress')).toHaveTextContent(/2 chunks/i);
+      });
+      expect(generateBtn).toBeDisabled();
+
+      secondStreamController!.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({
+            type: 'result',
+            data: {
+              ideas: [
+                {
+                  title: 'Second Stream Bowl',
+                  prepMinutes: 10,
+                  summary: 'Fresh ideas from the second request.',
+                  items: [
+                    {
+                      name: 'Grilled Tofu',
+                      grams: 150,
+                      per100g: { calories: 144, protein: 17, carbs: 3, fat: 8, fiber: 2 },
+                    },
+                  ],
+                },
+              ],
+            },
+          })}\n\n`
+        )
+      );
+      secondStreamController!.close();
+
+      await waitFor(() => {
+        expect(screen.getByText('Second Stream Bowl')).toBeInTheDocument();
+      });
+      expect(generateBtn).not.toBeDisabled();
+      expect(screen.queryByText(/aborted/i)).not.toBeInTheDocument();
+    });
+
+    it('does not show a spurious error banner when fetch rejects with a non-DOMException AbortError', async () => {
+      const customAbortErr = new Error('The operation was aborted');
+      customAbortErr.name = 'AbortError';
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(customAbortErr));
+
+      render(<AiMealIdeasDrawer open={true} date="2026-11-20" onClose={() => {}} />);
+
+      const generateBtn = screen.getByRole('button', { name: /generate meal ideas/i });
+      fireEvent.click(generateBtn);
+
+      await waitFor(() => {
+        expect(generateBtn).not.toBeDisabled();
+      });
+      expect(screen.queryByText(/the operation was aborted/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/check your ai configuration/i)).not.toBeInTheDocument();
+    });
   });
 });
