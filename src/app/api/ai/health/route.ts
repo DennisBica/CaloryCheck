@@ -43,7 +43,7 @@ export async function GET(request?: Request) {
         // Perform a lightweight probe (with parallel ping across fallback candidates if configured)
         const result = await callVisionChatCompletionWithMeta(
           [{ role: 'user', content: 'Respond with OK' }],
-          { timeoutMs: 45000, responseFormat: false }
+          { timeoutMs: 20_000, responseFormat: false, noRetry: true }
         );
 
         return NextResponse.json(

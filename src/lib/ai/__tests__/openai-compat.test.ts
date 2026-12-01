@@ -11,8 +11,13 @@ import {
   getServerAiConfig,
   normalizeChatEndpoint,
   callVisionChatCompletion,
+  callVisionChatCompletionWithMeta,
   clearAiRuntimeCaches,
+  AiServiceError,
 } from '../openai-compat';
+import * as openaiCompat from '../openai-compat';
+import * as serverDiagnostics from '@/lib/server-diagnostics';
+import type { AiProgressPhase } from '../meal-scan-progress';
 import { dynamic, GET as getHealth } from '@/app/api/ai/health/route';
 import { POST as postMealScan } from '@/app/api/ai/meal-scan/route';
 import { POST as postRefine } from '@/app/api/ai/refine/route';
@@ -761,6 +766,298 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
     await expect(promise).rejects.toThrowError(expect.not.stringContaining(KEY1));
     await expect(promise).rejects.toThrowError(expect.not.stringContaining(KEY2));
   });
+
+  it('Review Focus #1: falls back cleanly to buffered JSON when upstream returns application/json for stream: true and fires onPhase("buffered_response")', async () => {
+    process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_API_KEY = 'sk-test';
+    process.env.AI_MODEL = 'gpt-4o';
+
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"items":[{"name":"Tofu"}]}' } }],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
+    );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const phases: AiProgressPhase[] = [];
+    const result = await callVisionChatCompletionWithMeta(
+      [{ role: 'user', content: 'Scan meal' }],
+      {
+        stream: true,
+        onPhase: (phase) => phases.push(phase),
+      }
+    );
+
+    const sentBody = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(sentBody.stream).toBe(true);
+    expect(result.content).toContain('Tofu');
+    expect(phases).toContain('buffered_response');
+  });
+
+  it('Review Focus #1: falls back cleanly to buffered JSON when upstream returns 400 rejecting stream: true and fires onPhase("buffered_response")', async () => {
+    process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_API_KEY = 'sk-test';
+    process.env.AI_MODEL = 'gpt-4o';
+
+    let fetchCount = 0;
+    const mockFetch = vi.fn().mockImplementation(async (_url, init) => {
+      fetchCount++;
+      const body = JSON.parse(init.body as string);
+      if (body.stream === true) {
+        return new Response('stream parameter is not supported for this model', {
+          status: 400,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"items":[{"name":"Steak"}]}' } }],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const phases: AiProgressPhase[] = [];
+    const result = await callVisionChatCompletionWithMeta(
+      [{ role: 'user', content: 'Scan meal' }],
+      {
+        stream: true,
+        onPhase: (phase) => phases.push(phase),
+      }
+    );
+
+    expect(fetchCount).toBe(2);
+    expect(result.content).toContain('Steak');
+    expect(phases).toContain('buffered_response');
+  });
+
+  it('stall-only timeout: succeeds when active chunks span longer than stallTimeoutMs in total, and aborts with AiServiceError on true stall', async () => {
+    process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_API_KEY = 'sk-test';
+    process.env.AI_MODEL = 'gpt-4o';
+
+    const encoder = new TextEncoder();
+
+    // Part 1: 3 chunks x 40ms = 120ms total > stallTimeoutMs (65ms) -> MUST SUCCEED
+    const activeStreamFetch = vi.fn().mockImplementation(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const frames = [
+            'data: {"choices":[{"delta":{"content":"{\\"items\\":["}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"{\\"name\\":\\"Rice\\"}"}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"]}"}}]}\n\n',
+            'data: [DONE]\n\n',
+          ];
+          for (const frame of frames) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            controller.enqueue(encoder.encode(frame));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+    vi.stubGlobal('fetch', activeStreamFetch);
+
+    const phases: AiProgressPhase[] = [];
+    const chunkEvents: Array<{ chunks: number; bytes: number }> = [];
+    const okResult = await callVisionChatCompletionWithMeta(
+      [{ role: 'user', content: 'Scan meal' }],
+      {
+        stream: true,
+        stallTimeoutMs: 65,
+        onPhase: (phase) => phases.push(phase),
+        onChunk: (info) => chunkEvents.push(info),
+      }
+    );
+
+    expect(okResult.content).toBe('{"items":[{"name":"Rice"}]}');
+    expect(phases).toContain('provider_connected');
+    expect(phases).toContain('receiving_output');
+    expect(chunkEvents).toHaveLength(3);
+
+    // Part 2: Stream sends 1 chunk then goes silent > stallTimeoutMs (65ms) -> MUST ABORT with AiServiceError
+    const stalledStreamFetch = vi.fn().mockImplementation(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"{\\"items\\":["}}]}\n\n')
+          );
+          // Stall indefinitely
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+    vi.stubGlobal('fetch', stalledStreamFetch);
+
+    await expect(
+      callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'Scan meal stalled' }],
+        {
+          stream: true,
+          stallTimeoutMs: 65,
+          noRetry: true,
+        }
+      )
+    ).rejects.toThrow(AiServiceError);
+  });
+
+  it('sends reasoning_effort: "low" for Gemini base URL or gemini-* model, retries without it on 400, and caches incompatibility until clearAiRuntimeCaches()', async () => {
+    // 1) Gemini model on non-Google base URL -> sends reasoning_effort: 'low'
+    process.env.AI_BASE_URL = 'https://openrouter.ai/api/v1';
+    process.env.AI_API_KEY = 'sk-or-test';
+    process.env.AI_MODEL = 'google/gemini-2.5-flash';
+
+    let callBodies: Array<Record<string, unknown>> = [];
+    const mockFetch = vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      callBodies.push(body);
+      if (body.reasoning_effort !== undefined) {
+        return new Response('Unknown field: reasoning_effort', { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"items":[{"name":"Avocado"}]}' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    // Call 1: sends reasoning_effort: 'low' -> 400 -> immediately retries without it
+    const res1 = await callVisionChatCompletionWithMeta([{ role: 'user', content: 'meal 1' }]);
+    expect(res1.content).toContain('Avocado');
+    expect(callBodies).toHaveLength(2);
+    expect(callBodies[0].reasoning_effort).toBe('low');
+    expect(callBodies[1].reasoning_effort).toBeUndefined();
+
+    // Call 2: remembers 400 incompatibility -> skips reasoning_effort directly (1 fetch)
+    const res2 = await callVisionChatCompletionWithMeta([{ role: 'user', content: 'meal 2' }]);
+    expect(res2.content).toContain('Avocado');
+    expect(callBodies).toHaveLength(3);
+    expect(callBodies[2].reasoning_effort).toBeUndefined();
+
+    // After clearAiRuntimeCaches(), sends reasoning_effort: 'low' again
+    clearAiRuntimeCaches();
+    callBodies = [];
+    const res3 = await callVisionChatCompletionWithMeta([{ role: 'user', content: 'meal 3' }]);
+    expect(res3.content).toContain('Avocado');
+    expect(callBodies).toHaveLength(2);
+    expect(callBodies[0].reasoning_effort).toBe('low');
+    expect(callBodies[1].reasoning_effort).toBeUndefined();
+
+    // 2) Google Gemini base URL with non-gemini model name -> sends reasoning_effort: 'low'
+    clearAiRuntimeCaches();
+    process.env.AI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+    process.env.AI_API_KEY = 'AQ.test';
+    process.env.AI_MODEL = 'custom-google-alias';
+    const googleFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: 'OK' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', googleFetch);
+    await callVisionChatCompletionWithMeta([{ role: 'user', content: 'ping' }], {
+      responseFormat: false,
+    });
+    expect(JSON.parse(googleFetch.mock.calls[0][1].body as string).reasoning_effort).toBe('low');
+
+    // 3) Non-Gemini provider + non-Gemini model -> does NOT send reasoning_effort
+    clearAiRuntimeCaches();
+    process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_API_KEY = 'sk-openai';
+    process.env.AI_MODEL = 'gpt-4o';
+    const openaiFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: 'OK' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', openaiFetch);
+    await callVisionChatCompletionWithMeta([{ role: 'user', content: 'ping' }], {
+      responseFormat: false,
+    });
+    expect(
+      JSON.parse(openaiFetch.mock.calls[0][1].body as string).reasoning_effort
+    ).toBeUndefined();
+  });
+
+  it('respects noRetry: true by skipping transient retries on 503', async () => {
+    process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_API_KEY = 'sk-test';
+    process.env.AI_MODEL = 'gpt-4o';
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      text: async () => 'Service temporarily unavailable',
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    await expect(
+      callVisionChatCompletionWithMeta([{ role: 'user', content: 'OK' }], {
+        responseFormat: false,
+        noRetry: true,
+      })
+    ).rejects.toThrow(AiServiceError);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits sanitized diagnostic telemetry via logDiagnostic without leaking secrets, headers, URLs, or prompts', async () => {
+    const SECRET_KEY = 'sk-diag-secret-key-55555';
+    const SECRET_HEADER = 'secret-gateway-token-77777';
+    const USER_PROMPT = 'PRIVATE_MEAL_PROMPT_SECRET_TEXT';
+
+    process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_API_KEY = SECRET_KEY;
+    process.env.AI_MODEL = 'gpt-4o-mini';
+    process.env.AI_CUSTOM_HEADERS = JSON.stringify({ 'X-Custom-Auth': SECRET_HEADER });
+
+    const diagSpy = vi.spyOn(serverDiagnostics, 'logDiagnostic');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"items":[]}' } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+    );
+
+    await callVisionChatCompletionWithMeta([{ role: 'user', content: USER_PROMPT }]);
+
+    expect(diagSpy).toHaveBeenCalled();
+    const completionCall = diagSpy.mock.calls.find(
+      ([component, fields]) => component === 'ai_provider' && fields.event === 'completion_ok'
+    );
+    expect(completionCall).toBeDefined();
+    const serialized = JSON.stringify(diagSpy.mock.calls);
+    expect(serialized).not.toContain(SECRET_KEY);
+    expect(serialized).not.toContain(SECRET_HEADER);
+    expect(serialized).not.toContain(USER_PROMPT);
+    expect(serialized).not.toContain('https://');
+    expect(completionCall?.[1].elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(completionCall?.[1].upstreamStatus).toBe(200);
+    expect(completionCall?.[1].attempt).toContain('gpt-4o-mini');
+  });
 });
 
 describe('Task 9: Route Handlers', () => {
@@ -834,6 +1131,25 @@ describe('Task 9: Route Handlers', () => {
       expect(data.reachable).toBe(false);
       expect(data.error).toBeDefined();
       expect(data.error).not.toContain(SECRET);
+    });
+
+    it('calls callVisionChatCompletionWithMeta with { timeoutMs: 20000, responseFormat: false, noRetry: true }', async () => {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-secret';
+      process.env.AI_MODEL = 'gpt-4o';
+
+      const spy = vi.spyOn(openaiCompat, 'callVisionChatCompletionWithMeta').mockResolvedValue({
+        content: 'OK',
+        model: 'gpt-4o',
+        keyIndex: 0,
+      });
+
+      const res = await getHealth();
+      expect(res.status).toBe(200);
+      expect(spy).toHaveBeenCalledWith(
+        [{ role: 'user', content: 'Respond with OK' }],
+        { timeoutMs: 20_000, responseFormat: false, noRetry: true }
+      );
     });
   });
 

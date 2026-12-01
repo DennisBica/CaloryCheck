@@ -1,4 +1,7 @@
 import { createHash } from 'crypto';
+import { logDiagnostic, outcomeFromHttpStatus } from '@/lib/server-diagnostics';
+import { readCompletionStream } from './completion-stream';
+import type { AiProgressPhase } from './meal-scan-progress';
 
 export interface AiCandidate {
   apiKey: string;
@@ -24,6 +27,8 @@ const PING_CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_PING_TIMEOUT_MS = 4500;
 
 const unsupportedJsonFormatModels = new Set<string>();
+const unsupportedReasoningEffortModels = new Set<string>();
+const unsupportedStreamModels = new Set<string>();
 const inFlightRequests = new Map<string, Promise<string>>();
 const responseCache = new Map<string, { value: string; expiresAt: number }>();
 const candidateHealthCache = new Map<string, { healthy: boolean; expiresAt: number }>();
@@ -32,11 +37,13 @@ let cachedCustomHeadersRaw: string | undefined;
 let cachedCustomHeadersParsed: Record<string, string> = {};
 
 /**
- * Clears runtime AI caches (unsupported response_format registry, in-flight map, LRU cache, and ping health cache).
+ * Clears runtime AI caches (unsupported feature registries, in-flight map, LRU cache, and ping health cache).
  * Primarily intended for deterministic unit testing.
  */
 export function clearAiRuntimeCaches(): void {
   unsupportedJsonFormatModels.clear();
+  unsupportedReasoningEffortModels.clear();
+  unsupportedStreamModels.clear();
   inFlightRequests.clear();
   responseCache.clear();
   candidateHealthCache.clear();
@@ -176,6 +183,12 @@ export interface CallVisionOptions {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  stream?: boolean;
+  stallTimeoutMs?: number;
+  initialTimeoutMs?: number;
+  noRetry?: boolean;
+  onPhase?: (phase: AiProgressPhase) => void;
+  onChunk?: (info: { chunks: number; bytes: number }) => void;
 }
 
 export interface VisionCompletionResult {
@@ -188,6 +201,145 @@ const TRANSIENT_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
 const MAX_TRANSIENT_RETRIES = 2;
 const INITIAL_RETRY_DELAY_MS = 350;
 const MAX_SERVER_RETRY_DELAY_MS = 4000;
+const DEFAULT_COMPLETION_TIMEOUT_MS = 45_000;
+const DEFAULT_STREAM_INITIAL_TIMEOUT_MS = 25_000;
+const DEFAULT_STREAM_STALL_TIMEOUT_MS = 20_000;
+const STREAM_HARD_CAP_MS = 55_000;
+
+function isGeminiReasoningCandidate(baseUrl: string, model: string): boolean {
+  return (
+    baseUrl.toLowerCase().includes('generativelanguage.googleapis.com') ||
+    /gemini/i.test(model)
+  );
+}
+
+function formatDiagnosticAttempt(candidate: AiCandidate, config: ServerAiConfig): string {
+  const sanitizedModel = sanitizeError(candidate.model, config.apiKeys, config.customHeaders);
+  const safeModel = sanitizedModel.replace(/[^a-zA-Z0-9_.:/-]/g, '_');
+  return `k${candidate.keyIndex + 1}:${safeModel}`.slice(0, 32);
+}
+
+function extractTransportCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const withCode = err as { code?: unknown; cause?: { code?: unknown }; name?: unknown };
+  const candidate = withCode.cause?.code ?? withCode.code ?? withCode.name;
+  if (typeof candidate !== 'string') return undefined;
+  const cleaned = candidate.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64);
+  return cleaned || undefined;
+}
+
+interface StreamWatchdog {
+  signal: AbortSignal;
+  switchToStallWatchdog: () => void;
+  resetStallTimer: () => void;
+  dispose: () => void;
+}
+
+function createStreamWatchdog(params: {
+  initialTimeoutMs: number;
+  stallTimeoutMs: number;
+  hardCapMs: number;
+  externalSignal?: AbortSignal;
+}): StreamWatchdog {
+  const controller = new AbortController();
+  let initialTimer: ReturnType<typeof setTimeout> | null = null;
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  let hardCapTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const clearTimers = () => {
+    if (initialTimer !== null) {
+      clearTimeout(initialTimer);
+      initialTimer = null;
+    }
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+    if (hardCapTimer !== null) {
+      clearTimeout(hardCapTimer);
+      hardCapTimer = null;
+    }
+  };
+
+  const onExternalAbort = () => {
+    clearTimers();
+    if (!controller.signal.aborted) {
+      controller.abort(
+        params.externalSignal?.reason ?? new AiServiceError('AI completion request aborted', 499)
+      );
+    }
+  };
+
+  if (params.externalSignal) {
+    if (params.externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      params.externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  if (!controller.signal.aborted) {
+    hardCapTimer = setTimeout(() => {
+      clearTimers();
+      if (!controller.signal.aborted) {
+        controller.abort(
+          new AiServiceError('AI streaming request exceeded maximum duration', 504)
+        );
+      }
+    }, params.hardCapMs);
+
+    initialTimer = setTimeout(() => {
+      if (initialTimer !== null) {
+        clearTimeout(initialTimer);
+        initialTimer = null;
+      }
+      if (!controller.signal.aborted) {
+        controller.abort(
+          new AiServiceError('AI provider timed out before responding', 504)
+        );
+      }
+    }, params.initialTimeoutMs);
+  }
+
+  const resetStallTimer = () => {
+    if (disposed || controller.signal.aborted) return;
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+    }
+    stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (!controller.signal.aborted) {
+        controller.abort(
+          new AiServiceError('AI stream stalled without receiving new data', 504)
+        );
+      }
+    }, params.stallTimeoutMs);
+  };
+
+  const switchToStallWatchdog = () => {
+    if (initialTimer !== null) {
+      clearTimeout(initialTimer);
+      initialTimer = null;
+    }
+    resetStallTimer();
+  };
+
+  const dispose = () => {
+    disposed = true;
+    clearTimers();
+    if (params.externalSignal) {
+      params.externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  };
+
+  return {
+    signal: controller.signal,
+    switchToStallWatchdog,
+    resetStallTimer,
+    dispose,
+  };
+}
 
 function parseRetryAfterMs(
   headers: Headers | undefined,
@@ -214,6 +366,9 @@ function parseRetryAfterMs(
 function isRetryableFetchError(err: unknown, externalSignal?: AbortSignal): boolean {
   if (externalSignal?.aborted) {
     return false;
+  }
+  if (err instanceof AiServiceError && err.status === 504) {
+    return true;
   }
   if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
     return true;
@@ -441,112 +596,7 @@ async function pingAndSelectCandidates(
   });
 }
 
-async function executeCandidateCompletion(
-  endpoint: string,
-  candidate: AiCandidate,
-  config: ServerAiConfig,
-  messages: unknown[],
-  options?: CallVisionOptions,
-  allowTransientRetry: boolean = config.candidates.length === 1
-): Promise<string> {
-  const timeoutMs = options?.timeoutMs ?? 45000;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${candidate.apiKey}`,
-    ...config.customHeaders,
-  };
-
-  const modelFormatKey = `${endpoint}|${candidate.model}`;
-
-  const executeFetch = async (useJsonFormat: boolean) => {
-    const payload: Record<string, unknown> = {
-      model: candidate.model,
-      messages,
-    };
-    if (options?.temperature !== undefined) {
-      payload.temperature = options.temperature;
-    }
-    if (options?.maxTokens !== undefined) {
-      payload.max_tokens = options.maxTokens;
-    }
-    if (useJsonFormat) {
-      payload.response_format = { type: 'json_object' };
-    }
-
-    return fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: buildAbortSignal(timeoutMs, options?.signal),
-    });
-  };
-
-  const fetchWithRetry = async (useJsonFormat: boolean): Promise<Response> => {
-    let attempt = 0;
-    while (true) {
-      try {
-        const response = await executeFetch(useJsonFormat);
-        // Retry inline on single-candidate setups or on the last remaining fallback candidate
-        if (
-          allowTransientRetry &&
-          !response.ok &&
-          TRANSIENT_RETRY_STATUSES.has(response.status) &&
-          attempt < MAX_TRANSIENT_RETRIES &&
-          !options?.signal?.aborted
-        ) {
-          const fallbackDelayMs = INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt);
-          const delayMs = parseRetryAfterMs(
-            response.headers,
-            fallbackDelayMs,
-            MAX_SERVER_RETRY_DELAY_MS
-          );
-          attempt += 1;
-          await sleepWithSignal(delayMs, options?.signal);
-          continue;
-        }
-        return response;
-      } catch (err: unknown) {
-        if (
-          allowTransientRetry &&
-          attempt < MAX_TRANSIENT_RETRIES &&
-          isRetryableFetchError(err, options?.signal)
-        ) {
-          const delayMs = Math.min(
-            MAX_SERVER_RETRY_DELAY_MS,
-            INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt)
-          );
-          attempt += 1;
-          await sleepWithSignal(delayMs, options?.signal);
-          continue;
-        }
-        throw err;
-      }
-    }
-  };
-
-  const wantsJsonFormat =
-    options?.responseFormat !== false && !unsupportedJsonFormatModels.has(modelFormatKey);
-  let res = await fetchWithRetry(wantsJsonFormat);
-
-  // Some providers/models reject response_format with a 400 Bad Request.
-  // Fall back to calling without response_format and cache model incompatibility.
-  if (!res.ok && res.status === 400 && wantsJsonFormat) {
-    const fallbackRes = await fetchWithRetry(false);
-    if (fallbackRes.ok) {
-      unsupportedJsonFormatModels.add(modelFormatKey);
-      res = fallbackRes;
-    }
-  }
-
-  if (!res.ok) {
-    const errorText = await res.text().catch(() => res.statusText);
-    const safeMsg = sanitizeError(errorText, config.apiKeys, config.customHeaders);
-    throw new AiServiceError(
-      `Upstream AI service error (${res.status}): ${safeMsg}`,
-      res.status >= 500 ? 502 : res.status
-    );
-  }
-
+async function parseBufferedJsonContent(res: Response): Promise<string> {
   const data = await res.json();
   const content = data?.choices?.[0]?.message?.content;
 
@@ -564,6 +614,372 @@ async function executeCandidateCompletion(
   }
 
   throw new AiServiceError('AI returned empty message content', 502);
+}
+
+interface CandidateRequestFlags {
+  useJsonFormat: boolean;
+  useReasoningEffort: boolean;
+  useStream: boolean;
+}
+
+type OptionalFlagName = 'stream' | 'reasoning_effort' | 'response_format';
+
+async function executeCandidateCompletion(
+  endpoint: string,
+  candidate: AiCandidate,
+  config: ServerAiConfig,
+  messages: unknown[],
+  options?: CallVisionOptions,
+  allowTransientRetry: boolean = config.candidates.length === 1
+): Promise<string> {
+  const startedAt = Date.now();
+  const effectiveAllowRetry = !options?.noRetry && allowTransientRetry;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
+  const initialTimeoutMs =
+    options?.initialTimeoutMs ?? options?.timeoutMs ?? DEFAULT_STREAM_INITIAL_TIMEOUT_MS;
+  const stallTimeoutMs = options?.stallTimeoutMs ?? DEFAULT_STREAM_STALL_TIMEOUT_MS;
+  const attemptLabel = formatDiagnosticAttempt(candidate, config);
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${candidate.apiKey}`,
+    ...config.customHeaders,
+  };
+
+  const modelFormatKey = `${endpoint}|${candidate.model}`;
+  let chunkCount = 0;
+  let stageLabel = options?.stream ? 'stream' : 'buffered';
+
+  const executeFetch = async (
+    flags: CandidateRequestFlags
+  ): Promise<{ response: Response; watchdog: StreamWatchdog | null }> => {
+    const payload: Record<string, unknown> = {
+      model: candidate.model,
+      messages,
+    };
+    if (options?.temperature !== undefined) {
+      payload.temperature = options.temperature;
+    }
+    if (options?.maxTokens !== undefined) {
+      payload.max_tokens = options.maxTokens;
+    }
+    if (flags.useJsonFormat) {
+      payload.response_format = { type: 'json_object' };
+    }
+    if (flags.useReasoningEffort) {
+      payload.reasoning_effort = 'low';
+    }
+    if (flags.useStream) {
+      payload.stream = true;
+    }
+
+    const watchdog = flags.useStream
+      ? createStreamWatchdog({
+          initialTimeoutMs,
+          stallTimeoutMs,
+          hardCapMs: STREAM_HARD_CAP_MS,
+          externalSignal: options?.signal,
+        })
+      : null;
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: watchdog ? watchdog.signal : buildAbortSignal(timeoutMs, options?.signal),
+      });
+      return { response, watchdog };
+    } catch (err) {
+      watchdog?.dispose();
+      throw err;
+    }
+  };
+
+  const fetchWithRetry = async (
+    flags: CandidateRequestFlags
+  ): Promise<{ response: Response; watchdog: StreamWatchdog | null }> => {
+    let attempt = 0;
+    while (true) {
+      try {
+        const result = await executeFetch(flags);
+        const { response, watchdog } = result;
+        // Retry inline on single-candidate setups or on the last remaining fallback candidate
+        if (
+          effectiveAllowRetry &&
+          !response.ok &&
+          TRANSIENT_RETRY_STATUSES.has(response.status) &&
+          attempt < MAX_TRANSIENT_RETRIES &&
+          !options?.signal?.aborted
+        ) {
+          watchdog?.dispose();
+          const fallbackDelayMs = INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt);
+          const delayMs = parseRetryAfterMs(
+            response.headers,
+            fallbackDelayMs,
+            MAX_SERVER_RETRY_DELAY_MS
+          );
+          attempt += 1;
+          await sleepWithSignal(delayMs, options?.signal);
+          continue;
+        }
+        return result;
+      } catch (err: unknown) {
+        if (
+          effectiveAllowRetry &&
+          attempt < MAX_TRANSIENT_RETRIES &&
+          isRetryableFetchError(err, options?.signal)
+        ) {
+          const delayMs = Math.min(
+            MAX_SERVER_RETRY_DELAY_MS,
+            INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt)
+          );
+          attempt += 1;
+          await sleepWithSignal(delayMs, options?.signal);
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
+
+  let flags: CandidateRequestFlags = {
+    useJsonFormat:
+      options?.responseFormat !== false && !unsupportedJsonFormatModels.has(modelFormatKey),
+    useReasoningEffort:
+      isGeminiReasoningCandidate(config.baseUrl, candidate.model) &&
+      !unsupportedReasoningEffortModels.has(modelFormatKey),
+    useStream: options?.stream === true && !unsupportedStreamModels.has(modelFormatKey),
+  };
+
+  let activeWatchdog: StreamWatchdog | null = null;
+
+  try {
+    options?.onPhase?.('connecting');
+
+    const fetched = await fetchWithRetry(flags);
+    let res = fetched.response;
+    activeWatchdog = fetched.watchdog;
+    let consumedErrorText: string | null = null;
+
+    // Handle HTTP 400 compatibility fallbacks for optional features
+    // (stream, Gemini reasoning_effort, and response_format).
+    if (!res.ok && res.status === 400) {
+      consumedErrorText = await res.text().catch(() => res.statusText);
+      const triedDrops = new Set<OptionalFlagName>();
+      const explicitlyRejected = new Set<OptionalFlagName>();
+      let currentFlags: CandidateRequestFlags = { ...flags };
+      let last400Text = consumedErrorText;
+
+      while (!res.ok && res.status === 400) {
+        let dropFlag: OptionalFlagName | null = null;
+        if (currentFlags.useStream && !triedDrops.has('stream') && /stream/i.test(last400Text)) {
+          dropFlag = 'stream';
+          explicitlyRejected.add('stream');
+        } else if (
+          currentFlags.useReasoningEffort &&
+          !triedDrops.has('reasoning_effort') &&
+          /reasoning/i.test(last400Text)
+        ) {
+          dropFlag = 'reasoning_effort';
+          explicitlyRejected.add('reasoning_effort');
+        } else if (
+          currentFlags.useJsonFormat &&
+          !triedDrops.has('response_format') &&
+          /response_format|json_object/i.test(last400Text)
+        ) {
+          dropFlag = 'response_format';
+          explicitlyRejected.add('response_format');
+        } else if (currentFlags.useReasoningEffort && !triedDrops.has('reasoning_effort')) {
+          dropFlag = 'reasoning_effort';
+        } else if (currentFlags.useStream && !triedDrops.has('stream')) {
+          dropFlag = 'stream';
+        } else if (currentFlags.useJsonFormat && !triedDrops.has('response_format')) {
+          dropFlag = 'response_format';
+        } else {
+          break;
+        }
+
+        triedDrops.add(dropFlag);
+        const nextFlags: CandidateRequestFlags = {
+          ...currentFlags,
+          useStream: dropFlag === 'stream' ? false : currentFlags.useStream,
+          useReasoningEffort:
+            dropFlag === 'reasoning_effort' ? false : currentFlags.useReasoningEffort,
+          useJsonFormat: dropFlag === 'response_format' ? false : currentFlags.useJsonFormat,
+        };
+
+        activeWatchdog?.dispose();
+        activeWatchdog = null;
+
+        const retryFetched = await fetchWithRetry(nextFlags);
+        if (retryFetched.response.ok) {
+          res = retryFetched.response;
+          activeWatchdog = retryFetched.watchdog;
+          flags = nextFlags;
+          consumedErrorText = null;
+
+          const toMemoize = new Set<OptionalFlagName>([dropFlag, ...explicitlyRejected]);
+          if (toMemoize.has('reasoning_effort')) {
+            unsupportedReasoningEffortModels.add(modelFormatKey);
+            logDiagnostic('ai_provider', {
+              phase: 'completion',
+              attempt: attemptLabel,
+              event: 'reasoning_effort_fallback',
+            });
+          }
+          if (toMemoize.has('stream')) {
+            unsupportedStreamModels.add(modelFormatKey);
+          }
+          if (toMemoize.has('response_format')) {
+            unsupportedJsonFormatModels.add(modelFormatKey);
+          }
+          break;
+        }
+
+        currentFlags = nextFlags;
+        if (retryFetched.response.status === 400) {
+          retryFetched.watchdog?.dispose();
+          last400Text = await retryFetched.response
+            .text()
+            .catch(() => retryFetched.response.statusText);
+          consumedErrorText = last400Text;
+          res = retryFetched.response;
+        } else {
+          res = retryFetched.response;
+          activeWatchdog = retryFetched.watchdog;
+          consumedErrorText = null;
+          break;
+        }
+      }
+    }
+
+    if (!res.ok) {
+      const errorText = consumedErrorText ?? (await res.text().catch(() => res.statusText));
+      const safeMsg = sanitizeError(errorText, config.apiKeys, config.customHeaders);
+      const mappedStatus = res.status >= 500 ? 502 : res.status;
+      logDiagnostic(
+        'ai_provider',
+        {
+          phase: 'completion',
+          attempt: attemptLabel,
+          stage: stageLabel,
+          event: 'completion_error',
+          outcome: outcomeFromHttpStatus(mappedStatus, options?.signal?.aborted),
+          status: mappedStatus,
+          upstreamStatus: res.status,
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+        },
+        true
+      );
+      throw new AiServiceError(`Upstream AI service error (${res.status}): ${safeMsg}`, mappedStatus);
+    }
+
+    const contentType =
+      typeof res.headers?.get === 'function'
+        ? (res.headers.get('content-type') || '').toLowerCase()
+        : '';
+    const isSseResponse = flags.useStream && contentType.includes('text/event-stream');
+
+    if (isSseResponse) {
+      stageLabel = 'stream';
+      options?.onPhase?.('provider_connected');
+      activeWatchdog?.switchToStallWatchdog();
+
+      let receivedFirstChunk = false;
+      const streamedContent = await readCompletionStream(res, {
+        signal: activeWatchdog?.signal ?? options?.signal,
+        onActivity: () => {
+          activeWatchdog?.resetStallTimer();
+        },
+        onChunk: (info) => {
+          activeWatchdog?.resetStallTimer();
+          chunkCount = info.chunks;
+          if (!receivedFirstChunk) {
+            receivedFirstChunk = true;
+            options?.onPhase?.('receiving_output');
+          }
+          options?.onChunk?.(info);
+        },
+      });
+
+      if (streamedContent.trim().length === 0) {
+        throw new AiServiceError('AI returned empty message content', 502);
+      }
+
+      options?.onPhase?.('finalizing');
+      logDiagnostic('ai_provider', {
+        phase: 'completion',
+        attempt: attemptLabel,
+        stage: stageLabel,
+        event: 'completion_ok',
+        outcome: 'ok',
+        status: 200,
+        upstreamStatus: res.status,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+        chunks: chunkCount,
+      });
+      return streamedContent;
+    }
+
+    if (options?.stream === true) {
+      stageLabel = 'buffered_fallback';
+      options?.onPhase?.('buffered_response');
+      logDiagnostic('ai_provider', {
+        phase: 'completion',
+        attempt: attemptLabel,
+        stage: stageLabel,
+        event: 'stream_fallback_buffered',
+      });
+    }
+
+    const bufferedContent = await parseBufferedJsonContent(res);
+    if (options?.stream === true) {
+      options?.onPhase?.('finalizing');
+    }
+    logDiagnostic('ai_provider', {
+      phase: 'completion',
+      attempt: attemptLabel,
+      stage: stageLabel,
+      event: 'completion_ok',
+      outcome: 'ok',
+      status: 200,
+      upstreamStatus: res.status,
+      elapsedMs: Math.max(0, Date.now() - startedAt),
+    });
+    return bufferedContent;
+  } catch (err: unknown) {
+    const isAlreadyLoggedHttpError =
+      err instanceof AiServiceError && err.message.startsWith('Upstream AI service error (');
+    if (!isAlreadyLoggedHttpError) {
+      const status = err instanceof AiServiceError ? err.status : 502;
+      const outcome = options?.signal?.aborted
+        ? 'cancelled'
+        : err instanceof AiServiceError
+          ? outcomeFromHttpStatus(err.status, false)
+          : isRetryableFetchError(err, options?.signal)
+            ? 'timeout'
+            : 'connection';
+      logDiagnostic(
+        'ai_provider',
+        {
+          phase: 'completion',
+          attempt: attemptLabel,
+          stage: stageLabel,
+          event: 'completion_error',
+          outcome: outcome === 'ok' ? 'upstream_error' : outcome,
+          status,
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+          transportCode: extractTransportCode(err),
+          ...(chunkCount > 0 ? { chunks: chunkCount } : {}),
+        },
+        true
+      );
+    }
+    throw err;
+  } finally {
+    activeWatchdog?.dispose();
+  }
 }
 
 /**
