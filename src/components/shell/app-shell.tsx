@@ -22,6 +22,7 @@ import { useLoggerStore } from "@/stores/logger-store";
 import { ensureDefaultUserGoals } from "@/lib/nutrition/goals";
 import { db } from "@/lib/db/opencalory-db";
 import { isCloudSyncEnabled, syncWithCentralDb } from "@/lib/db/cloud-sync";
+import { useLocalOnlyConfig } from "@/lib/config/local-only";
 import { initClientCatalogIfCached } from "@/lib/foods/client-catalog";
 import { isTestEnvironment, triggerHaptic } from "@/lib/motion";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
@@ -171,6 +172,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
   const setEditingEntry = useLoggerStore((s) => s.setEditingEntry);
   const editingWeight = useLoggerStore((s) => s.editingWeight);
   const syncAuthLocked = useLoggerStore((s) => s.syncAuthLocked);
+  const { isLocalOnly } = useLocalOnlyConfig();
 
   // Restore & debounced persist per-route scroll position (never writes synchronously inside scroll handler)
   useEffect(() => {
@@ -262,7 +264,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
     }
 
     const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && isCloudSyncEnabled()) {
         syncWithCentralDb(db).catch(() => {});
       }
     };
@@ -309,7 +311,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
             : "pb-[calc(6.25rem+env(safe-area-inset-bottom))] sm:pb-[calc(6.75rem+env(safe-area-inset-bottom))] lg:pb-8"
         }`}
       >
-        {syncAuthLocked && <SyncAuthModal />}
+        {syncAuthLocked && !isLocalOnly && <SyncAuthModal />}
 
         <AnimatePresence initial={false}>
           <PageTransitionStage
@@ -369,7 +371,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
           />
         )}
 
-        {activeSheet === "ai-scan" && (
+        {activeSheet === "ai-scan" && !isLocalOnly && (
           <AiMealScannerSheet
             open
             date={activeDate}
@@ -378,7 +380,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
           />
         )}
 
-        {activeSheet === "meal-ideas" && (
+        {activeSheet === "meal-ideas" && !isLocalOnly && (
           <AiMealIdeasDrawer
             open
             date={activeDate}

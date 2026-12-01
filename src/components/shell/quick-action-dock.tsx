@@ -19,6 +19,7 @@ import {
 } from "@/lib/motion";
 import { MotionModalOverlay } from "@/components/motion/motion-primitives";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
+import { useLocalOnlyConfig } from "@/lib/config/local-only";
 
 export type QuickActionType =
   | "ai-scan"
@@ -80,6 +81,10 @@ export function QuickActionDock({
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const isTest = isTestEnvironment();
+  const { isLocalOnly } = useLocalOnlyConfig();
+  const visibleItems = isLocalOnly
+    ? ACTION_ITEMS.filter((item) => item.id !== "ai-scan")
+    : ACTION_ITEMS;
   useFocusTrap(sheetRef, open);
 
   useEffect(() => {
@@ -104,7 +109,7 @@ export function QuickActionDock({
       );
       if (activeIdx === -1) return;
 
-      const totalButtons = ACTION_ITEMS.length + 1;
+      const totalButtons = visibleItems.length + 1;
 
       if (e.key === "ArrowDown" || e.key === "ArrowRight") {
         e.preventDefault();
@@ -118,7 +123,7 @@ export function QuickActionDock({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, visibleItems.length]);
 
   return (
     <MotionModalOverlay
@@ -152,8 +157,9 @@ export function QuickActionDock({
       {/* Action Grid + Full-Width Weigh-In Action */}
       <div className="pt-4 pb-1 sm:pb-0 space-y-2.5 sm:space-y-3">
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-          {ACTION_ITEMS.map((item, idx) => {
+          {visibleItems.map((item, idx) => {
             const Icon = item.icon;
+            const spanFull = visibleItems.length === 3 && idx === 2;
             return (
               <motion.button
                 key={item.id}
@@ -175,7 +181,9 @@ export function QuickActionDock({
                   ...SPRING_EXPRESSIVE,
                   delay: isTest ? 0 : 0.05 + idx * 0.055,
                 }}
-                className="flex flex-col items-start p-3 sm:p-3.5 rounded-2xl bg-surface-sub hover:bg-accent border border-border hover:border-border-focus text-left group min-w-0 transition-colors"
+                className={`flex flex-col items-start p-3 sm:p-3.5 rounded-2xl bg-surface-sub hover:bg-accent border border-border hover:border-border-focus text-left group min-w-0 transition-colors ${
+                  spanFull ? "col-span-2" : ""
+                }`}
               >
                 <div
                   className={`w-9 h-9 rounded-xl flex items-center justify-center border mb-2.5 transition-transform duration-200 group-hover:scale-110 ${item.accentColor}`}
@@ -195,7 +203,7 @@ export function QuickActionDock({
 
         <motion.button
           ref={(el) => {
-            buttonRefs.current[ACTION_ITEMS.length] = el;
+            buttonRefs.current[visibleItems.length] = el;
           }}
           type="button"
           onClick={() => {
@@ -210,7 +218,7 @@ export function QuickActionDock({
           whileTap={{ scale: 0.96 }}
           transition={{
             ...SPRING_SNAPPY,
-            delay: isTest ? 0 : 0.05 + ACTION_ITEMS.length * 0.055,
+            delay: isTest ? 0 : 0.05 + visibleItems.length * 0.055,
           }}
           className="touch-target w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-2xl bg-surface-sub hover:bg-accent border border-border hover:border-border-focus text-left group transition-colors"
         >

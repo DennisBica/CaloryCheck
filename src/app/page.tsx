@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, generateId } from '@/lib/db/opencalory-db';
 import { useLoggerStore } from '@/stores/logger-store';
+import { useLocalOnlyConfig } from '@/lib/config/local-only';
 import { DEFAULT_RDA_MICROS, resolveGoalsForDate } from '@/lib/nutrition/goals';
 import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
 import { computeAdaptiveTdee } from '@/lib/nutrition/adaptive-tdee';
@@ -138,6 +139,7 @@ export default function HomePage() {
   const openSheet = useLoggerStore((s) => s.openSheet);
   const setEditingEntry = useLoggerStore((s) => s.setEditingEntry);
   const showUndoToast = useLoggerStore((s) => s.showUndoToast);
+  const { isLocalOnly } = useLocalOnlyConfig();
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [diaryViewMode, setDiaryViewMode] = useDiaryViewMode();
@@ -588,30 +590,32 @@ export default function HomePage() {
               {/* Contextual Coaching & Body Strip: AI Meal Ideas + Weight Trend */}
               <div
                 data-testid="dashboard-quick-tools"
-                className="grid grid-cols-2 gap-2.5 sm:gap-4"
+                className={`grid gap-2.5 sm:gap-4 ${isLocalOnly ? 'grid-cols-1' : 'grid-cols-2'}`}
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic(8);
-                    openSheet('meal-ideas');
-                  }}
-                  className="touch-target tactile-press macro-card-interactive bg-card border border-border rounded-2xl p-2.5 sm:p-4 text-left flex items-center gap-2 sm:gap-3 min-w-0"
-                >
-                  <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-full liquid-pill-glass flex items-center justify-center text-foreground shrink-0">
-                    <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs sm:text-sm font-bold text-foreground truncate">
-                      AI Meal Ideas
+                {!isLocalOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      openSheet('meal-ideas');
+                    }}
+                    className="touch-target tactile-press macro-card-interactive bg-card border border-border rounded-2xl p-2.5 sm:p-4 text-left flex items-center gap-2 sm:gap-3 min-w-0"
+                  >
+                    <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-full liquid-pill-glass flex items-center justify-center text-foreground shrink-0">
+                      <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
                     </span>
-                    <span className="block text-[11px] text-muted-foreground truncate tabular-nums">
-                      {summary.calories.remaining > 0
-                        ? `${Math.round(summary.calories.remaining).toLocaleString('en-US')} kcal left`
-                        : 'Fill remaining macros'}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs sm:text-sm font-bold text-foreground truncate">
+                        AI Meal Ideas
+                      </span>
+                      <span className="block text-[11px] text-muted-foreground truncate tabular-nums">
+                        {summary.calories.remaining > 0
+                          ? `${Math.round(summary.calories.remaining).toLocaleString('en-US')} kcal left`
+                          : 'Fill remaining macros'}
+                      </span>
                     </span>
-                  </span>
-                </button>
+                  </button>
+                )}
 
                 <div className="macro-card-interactive bg-card border border-border rounded-2xl p-2.5 sm:p-4 flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
                   <Link

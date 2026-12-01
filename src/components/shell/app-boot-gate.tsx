@@ -5,6 +5,7 @@ import { BootSplashOverlay, type BootOverlayMode } from "./boot-splash-overlay";
 import { useLoggerStore } from "@/stores/logger-store";
 import { db } from "@/lib/db/opencalory-db";
 import { isCloudSyncEnabled, syncWithCentralDb } from "@/lib/db/cloud-sync";
+import { isLocalOnlyMode, setUserLocalOnly } from "@/lib/config/local-only";
 
 type BootPhase = "checking" | "locked" | "confirmed" | "revealing" | "ready";
 
@@ -29,7 +30,9 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
   const [phase, setPhase] = useState<BootPhase>(
     bypassInTests ? "ready" : "checking"
   );
-  const [statusLabel, setStatusLabel] = useState("Checking Cloud Sync...");
+  const [statusLabel, setStatusLabel] = useState(() =>
+    isLocalOnlyMode() ? "Local-Only Mode" : "Checking Cloud Sync..."
+  );
   const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const isMountedRef = useRef(true);
 
@@ -92,6 +95,16 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
           });
         }
       };
+
+      // If Local-Only Mode is active (server env or user preference), skip /api/auth/sync-session
+      if (isLocalOnlyMode()) {
+        clearTimeout(timeoutId);
+        useLoggerStore.getState().setSyncAuthLocked(false);
+        await waitMinHold();
+        if (!isMountedRef.current) return;
+        revealApp("Local-Only Mode");
+        return;
+      }
 
       // If browser is offline, allow local-first offline access after prominent intro beat
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -163,6 +176,12 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
     revealApp("Cloud Sync Verified");
   }, [revealApp]);
 
+  const handleContinueLocalOnly = useCallback(() => {
+    setUserLocalOnly(true);
+    useLoggerStore.getState().setSyncAuthLocked(false);
+    revealApp("Local-Only Mode");
+  }, [revealApp]);
+
   const shouldRenderPage = phase === "revealing" || phase === "ready";
   const overlayVisible = phase !== "ready";
   const overlayExiting = phase === "revealing";
@@ -181,6 +200,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         statusLabel={statusLabel}
         mode={overlayMode}
         onUnlocked={handleUnlocked}
+        onContinueLocalOnly={handleContinueLocalOnly}
       />
       {shouldRenderPage ? (
         <div

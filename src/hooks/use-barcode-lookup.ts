@@ -7,6 +7,7 @@ import {
 } from '@/lib/foods/client-catalog';
 import { normalizeBarcode } from '@/lib/foods/dedup';
 import { parseOffProduct } from '@/lib/foods/off-adapter';
+import { isOnlineFoodSearchAllowed } from '@/lib/config/local-only';
 
 export type BarcodeLookupResult =
   | { status: 'hit'; item: FoodItem }
@@ -70,7 +71,12 @@ export async function lookupBarcodeWaterfall(rawBarcode: string): Promise<Barcod
     }
   }
 
-  // 3. Server catalog + live provider fallback via /api/foods/barcode/[code]
+  // 3. Respect Local-Only online food search preference before making any network request
+  if (!isOnlineFoodSearchAllowed()) {
+    return { status: 'offline-miss', barcode };
+  }
+
+  // 4. Server catalog + live provider fallback via /api/foods/barcode/[code]
   let res: Response;
   try {
     res = await fetch(`/api/foods/barcode/${encodeURIComponent(barcode)}`);

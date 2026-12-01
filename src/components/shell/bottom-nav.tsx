@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useLoggerStore } from "@/stores/logger-store";
+import { useLocalOnlyConfig } from "@/lib/config/local-only";
 import {
   EASE_EXPRESSIVE,
   SPRING_PILL,
@@ -48,6 +49,7 @@ const NAV_ITEMS_RIGHT: NavItem[] = [
 export function BottomNav({ onOpenQuickActions, onDirectAction }: BottomNavProps) {
   const pathname = usePathname() ?? "/";
   const setCommandPaletteOpen = useLoggerStore((s) => s.setCommandPaletteOpen);
+  const { isLocalOnly } = useLocalOnlyConfig();
 
   const showQuickSearchBar =
     Boolean(onDirectAction) &&
@@ -122,20 +124,22 @@ export function BottomNav({ onOpenQuickActions, onDirectAction }: BottomNavProps
                     Barcode
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic(8);
-                    onDirectAction("ai-scan");
-                  }}
-                  aria-label="Open photo scanner"
-                  className="touch-target tactile-press min-w-[44px] min-h-[44px] sm:min-w-0 sm:px-3 sm:h-8 rounded-full flex items-center justify-center gap-1.5 text-foreground hover:bg-surface-sub"
-                >
-                  <Sparkles className="w-4 h-4" aria-hidden="true" />
-                  <span className="hidden sm:inline text-[11px] font-semibold">
-                    AI Scan
-                  </span>
-                </button>
+                {!isLocalOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      onDirectAction("ai-scan");
+                    }}
+                    aria-label="Open photo scanner"
+                    className="touch-target tactile-press min-w-[44px] min-h-[44px] sm:min-w-0 sm:px-3 sm:h-8 rounded-full flex items-center justify-center gap-1.5 text-foreground hover:bg-surface-sub"
+                  >
+                    <Sparkles className="w-4 h-4" aria-hidden="true" />
+                    <span className="hidden sm:inline text-[11px] font-semibold">
+                      AI Scan
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
             </div>

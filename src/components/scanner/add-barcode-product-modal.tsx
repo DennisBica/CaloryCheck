@@ -8,6 +8,7 @@ import { compressImageToJpeg } from '@/lib/media/image-compress';
 import { SyncUnlockCard } from '@/components/auth/sync-unlock-modal';
 import { buildServingOptions } from '@/components/recipes/custom-food-modal';
 import { useLoggerStore } from '@/stores/logger-store';
+import { isLocalOnlyMode, useLocalOnlyConfig } from '@/lib/config/local-only';
 import { triggerHaptic } from '@/lib/motion';
 import type { FoodItem, FoodLogEntry, NutritionBasis } from '@/types/nutrition';
 
@@ -34,6 +35,7 @@ export function AddBarcodeProductModal({
   const storeDate = useLoggerStore((s) => s.activeDate);
   const storeMealSlot = useLoggerStore((s) => s.activeMealSlot);
   const syncAuthLocked = useLoggerStore((s) => s.syncAuthLocked);
+  const { isLocalOnly } = useLocalOnlyConfig();
 
   const effectiveDate = date ?? storeDate ?? '2026-11-14';
   const effectiveMealSlot = mealSlot ?? storeMealSlot ?? 'log';
@@ -73,6 +75,7 @@ export function AddBarcodeProductModal({
   if (!open) return null;
 
   const handleOcrFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isLocalOnlyMode()) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -284,65 +287,67 @@ export function AddBarcodeProductModal({
         </div>
 
         {/* AI OCR Scan Header Button */}
-        <div className="pt-3 pb-2 space-y-2">
-          <input
-            ref={fileInputRef}
-            data-testid="ocr-file-input"
-            type="file"
-            accept="image/*"
-            aria-label="Upload nutrition label"
-            className="hidden"
-            onChange={handleOcrFile}
-          />
-          <button
-            type="button"
-            disabled={isOcrLoading}
-            onClick={() => fileInputRef.current?.click()}
-            className="tactile-press w-full py-2.5 px-4 rounded-full bg-[var(--macro-calories)]/15 hover:bg-[var(--macro-calories)]/25 text-[var(--macro-calories)] font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-50"
-          >
-            {isOcrLoading ? (
-              <Loader2
-                className="w-4 h-4 animate-spin text-[var(--macro-calories)]"
-                aria-hidden="true"
-              />
-            ) : (
-              <Sparkles
-                className="w-4 h-4 text-[var(--macro-calories)]"
-                aria-hidden="true"
+        {!isLocalOnly && (
+          <div className="pt-3 pb-2 space-y-2">
+            <input
+              ref={fileInputRef}
+              data-testid="ocr-file-input"
+              type="file"
+              accept="image/*"
+              aria-label="Upload nutrition label"
+              className="hidden"
+              onChange={handleOcrFile}
+            />
+            <button
+              type="button"
+              disabled={isOcrLoading}
+              onClick={() => fileInputRef.current?.click()}
+              className="tactile-press w-full py-2.5 px-4 rounded-full bg-[var(--macro-calories)]/15 hover:bg-[var(--macro-calories)]/25 text-[var(--macro-calories)] font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              {isOcrLoading ? (
+                <Loader2
+                  className="w-4 h-4 animate-spin text-[var(--macro-calories)]"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Sparkles
+                  className="w-4 h-4 text-[var(--macro-calories)]"
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {isOcrLoading
+                  ? 'Scanning Label with AI...'
+                  : 'Scan Nutrition Label (AI OCR)'}
+              </span>
+            </button>
+
+            {syncAuthLocked && (
+              <SyncUnlockCard
+                compact
+                onUnlocked={() => {
+                  setOcrError(null);
+                }}
               />
             )}
-            <span>
-              {isOcrLoading
-                ? 'Scanning Label with AI...'
-                : 'Scan Nutrition Label (AI OCR)'}
-            </span>
-          </button>
 
-          {syncAuthLocked && (
-            <SyncUnlockCard
-              compact
-              onUnlocked={() => {
-                setOcrError(null);
-              }}
-            />
-          )}
-
-          {ocrError && !syncAuthLocked && (
-            <div className="p-2.5 rounded-xl bg-surface-sub border border-border text-[var(--neutral-over)] text-xs flex items-start gap-2">
-              <AlertCircle
-                className="w-4 h-4 shrink-0 mt-0.5"
-                aria-hidden="true"
-              />
-              <div className="space-y-0.5">
-                <p>{ocrError}</p>
-                <p className="text-[11px] text-muted-foreground">
-                  Check AI service setup in Settings or enter the label
-                  nutrition values manually below.
-                </p>
+            {ocrError && !syncAuthLocked && (
+              <div className="p-2.5 rounded-xl bg-surface-sub border border-border text-[var(--neutral-over)] text-xs flex items-start gap-2">
+                <AlertCircle
+                  className="w-4 h-4 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5">
+                  <p>{ocrError}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Check AI service setup in Settings or enter the label
+                    nutrition values manually below.
+                  </p>
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {/* Form */}
         <form

@@ -44,7 +44,7 @@ export function CentralDbStatusCard() {
   }, []);
 
   useEffect(() => {
-    if (!isCloudSyncEnabled()) return;
+    if (!isCloudSyncEnabled() || useLoggerStore.getState().syncAuthLocked) return;
     const timer = setTimeout(() => {
       void handleSync();
     }, 0);

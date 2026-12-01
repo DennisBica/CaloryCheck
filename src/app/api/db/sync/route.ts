@@ -8,6 +8,7 @@ import {
   type CentralTableName,
 } from '@/lib/db/server-db';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { requireNotServerLocalOnly } from '@/lib/config/local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const dynamic = 'force-dynamic';
@@ -73,6 +74,9 @@ export async function GET(request?: Request) {
 }
 
 async function handleGet(request?: Request) {
+  const localOnlyError = requireNotServerLocalOnly();
+  if (localOnlyError) return localOnlyError;
+
   const authError = requireSyncAuth(request);
   if (authError) return authError;
 
@@ -100,6 +104,9 @@ export async function POST(request: Request) {
 }
 
 async function handlePost(request: Request) {
+  const localOnlyError = requireNotServerLocalOnly();
+  if (localOnlyError) return localOnlyError;
+
   const authError = requireSyncAuth(request);
   if (authError) return authError;
 

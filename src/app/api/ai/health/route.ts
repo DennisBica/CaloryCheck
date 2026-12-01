@@ -6,6 +6,7 @@ import {
   AiServiceError,
 } from '@/lib/ai/openai-compat';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { requireNotServerLocalOnly } from '@/lib/config/local-only';
 import {
   outcomeFromHttpStatus,
   runDiagnosedRoute,
@@ -21,6 +22,9 @@ export async function GET(request?: Request) {
   return runDiagnosedRoute(
     'ai_health',
     async () => {
+      const localOnlyError = requireNotServerLocalOnly();
+      if (localOnlyError) return localOnlyError;
+
       const authError = requireSyncAuth(request);
       if (authError) return authError;
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { NO_STORE_HEADERS } from '@/lib/auth/sync-auth';
+import { requireNotServerLocalOnly } from '@/lib/config/local-only';
 import {
   DEFAULT_SHORTCUT_TIMEZONE,
   getTodayDateInTimezone,
@@ -46,6 +47,9 @@ export async function POST(request: Request) {
 }
 
 async function handlePost(request: Request) {
+  const localOnlyError = requireNotServerLocalOnly();
+  if (localOnlyError) return localOnlyError;
+
   const auth = requireShortcutAuth(request);
   if ('response' in auth) {
     return auth.response;

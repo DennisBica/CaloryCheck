@@ -21,6 +21,7 @@ import type {
   ServerDbMode,
 } from './server-db';
 import { useLoggerStore } from '@/stores/logger-store';
+import { isLocalOnlyMode } from '@/lib/config/local-only';
 
 export class SyncAuthError extends Error {
   constructor(message = 'Sync authentication required') {
@@ -120,6 +121,9 @@ export function setCloudSyncEnabledForTests(enabled: boolean): void {
 }
 
 export function isCloudSyncEnabled(): boolean {
+  if (isLocalOnlyMode()) {
+    return false;
+  }
   return (
     forceEnableInTests ||
     (typeof window !== 'undefined' && process.env.NODE_ENV !== 'test')
@@ -138,6 +142,9 @@ export function pushMutationToCentralDb(payload: {
   deletedAt?: number;
 }): Promise<void> {
   const run = async () => {
+    if (isLocalOnlyMode()) {
+      return;
+    }
     try {
       const res = await fetch('/api/db/sync', {
         method: 'POST',

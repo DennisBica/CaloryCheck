@@ -10,6 +10,8 @@ import { AiHealthStatusCard } from "@/components/settings/ai-health-status-card"
 import { CentralDbStatusCard } from "@/components/settings/central-db-status-card";
 import { FoodCatalogCard } from "@/components/settings/food-catalog-card";
 import { AppleHealthShortcutCard } from "@/components/settings/apple-health-shortcut-card";
+import { LocalOnlyCard } from "@/components/settings/local-only-card";
+import { useLocalOnlyConfig } from "@/lib/config/local-only";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   PageStagger,
@@ -23,6 +25,7 @@ type SettingsSectionTab = "targets" | "integrations" | "data";
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsSectionTab>("targets");
+  const { isLocalOnly } = useLocalOnlyConfig();
 
   const handleBack = (e: React.MouseEvent<HTMLAnchorElement>) => {
     triggerHaptic(8);
@@ -54,7 +57,9 @@ export default function SettingsPage() {
               Settings &amp; Preferences
             </h1>
             <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-              Targets, appearance, AI vision health &amp; local database backups
+              {isLocalOnly
+                ? "Targets, appearance, Local-Only mode & local database backups"
+                : "Targets, appearance, AI vision health & local database backups"}
             </p>
           </div>
         </header>
@@ -74,7 +79,7 @@ export default function SettingsPage() {
             buttonClassName="flex-1 text-xs py-2"
             options={[
               { value: "targets", label: "Targets" },
-              { value: "integrations", label: "Sync & AI" },
+              { value: "integrations", label: isLocalOnly ? "Local Mode" : "Sync & AI" },
               { value: "data", label: "Data & Theme" },
             ]}
           />
@@ -149,24 +154,39 @@ export default function SettingsPage() {
               </div>
             </section>
 
-            {/* Central Database Sync */}
-            <div className={activeTab === "integrations" ? "block" : "hidden lg:block"}>
-              <CentralDbStatusCard />
-            </div>
-
-            {/* AI Vision & OCR Service */}
-            <div className={activeTab === "integrations" ? "block" : "hidden lg:block"}>
-              <AiHealthStatusCard />
-            </div>
-
-            {/* Apple Health iOS Shortcut Bridge */}
+            {/* Local-Only Mode & Online Food Search Toggle */}
             <div
               className={`md:col-span-2 lg:col-span-1 ${
                 activeTab === "integrations" ? "block" : "hidden lg:block"
               }`}
             >
-              <AppleHealthShortcutCard />
+              <LocalOnlyCard />
             </div>
+
+            {/* Central Database Sync */}
+            {!isLocalOnly && (
+              <div className={activeTab === "integrations" ? "block" : "hidden lg:block"}>
+                <CentralDbStatusCard />
+              </div>
+            )}
+
+            {/* AI Vision & OCR Service */}
+            {!isLocalOnly && (
+              <div className={activeTab === "integrations" ? "block" : "hidden lg:block"}>
+                <AiHealthStatusCard />
+              </div>
+            )}
+
+            {/* Apple Health iOS Shortcut Bridge */}
+            {!isLocalOnly && (
+              <div
+                className={`md:col-span-2 lg:col-span-1 ${
+                  activeTab === "integrations" ? "block" : "hidden lg:block"
+                }`}
+              >
+                <AppleHealthShortcutCard />
+              </div>
+            )}
 
             {/* Food Database Catalog, Importer & ODbL Attribution */}
             <div

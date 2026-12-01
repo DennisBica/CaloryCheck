@@ -61,6 +61,7 @@ export function AiHealthStatusCard() {
   const prevSyncLockedRef = React.useRef(syncAuthLocked);
 
   useEffect(() => {
+    if (useLoggerStore.getState().syncAuthLocked) return;
     const timer = setTimeout(() => {
       void checkHealth();
     }, 0);

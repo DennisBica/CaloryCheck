@@ -25,6 +25,7 @@ import {
 } from '@/hooks/use-barcode-lookup';
 import { startBarcodeVideoScan } from '@/lib/scanner/barcode-decoder';
 import { useLoggerStore, getTodayIsoDate, formatHumanDate } from '@/stores/logger-store';
+import { useLocalOnlyConfig } from '@/lib/config/local-only';
 import { CustomFoodModal } from '@/components/recipes/custom-food-modal';
 import { AddBarcodeProductModal } from './add-barcode-product-modal';
 import type { FoodItem, FoodLogEntry, FoodServingOption } from '@/types/nutrition';
@@ -62,6 +63,8 @@ function BarcodeScannerContent({
 }) {
   const storeDate = useLoggerStore((s) => s.activeDate);
   const storeMealSlot = useLoggerStore((s) => s.activeMealSlot);
+  const { isLocalOnly, allowOnlineFoodSearch } = useLocalOnlyConfig();
+  const onlineLookupPaused = isLocalOnly && !allowOnlineFoodSearch;
 
   const effectiveDate = date ?? storeDate ?? getTodayIsoDate();
   const effectiveMealSlot = mealSlot ?? storeMealSlot ?? 'log';
@@ -590,15 +593,16 @@ function BarcodeScannerContent({
               </div>
               <div className="space-y-1">
                 <h3 className="text-sm font-semibold text-foreground">
-                  Network Offline
+                  {onlineLookupPaused ? 'Not in Offline Catalog' : 'Network Offline'}
                 </h3>
                 <p className="text-xs text-muted-foreground max-w-xs">
                   Barcode{' '}
                   <span className="font-mono text-foreground">
                     {missingBarcode}
                   </span>{' '}
-                  was not found in your local cache, and you appear to be
-                  offline.
+                  {onlineLookupPaused
+                    ? 'was not found in your offline catalog. Online barcode lookup is paused in Local-Only Mode (you can enable it anytime in Settings).'
+                    : 'was not found in your local cache, and you appear to be offline.'}
                 </p>
               </div>
               <div className="pt-2 w-full space-y-2">

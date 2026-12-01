@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useLoggerStore } from "@/stores/logger-store";
+import { useLocalOnlyConfig } from "@/lib/config/local-only";
 import { SPRING_PILL, SPRING_SNAPPY, triggerHaptic } from "@/lib/motion";
 import type { QuickActionType } from "./quick-action-dock";
 
@@ -44,6 +45,7 @@ export function DesktopSidebar({
 }: DesktopSidebarProps) {
   const pathname = usePathname() ?? "/";
   const setCommandPaletteOpen = useLoggerStore((s) => s.setCommandPaletteOpen);
+  const { isLocalOnly } = useLocalOnlyConfig();
   const [isDesktop, setIsDesktop] = useState(false);
 
   useEffect(() => {
@@ -143,7 +145,7 @@ export function DesktopSidebar({
             </kbd>
           </motion.button>
 
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className={`grid gap-1.5 ${isLocalOnly ? "grid-cols-1" : "grid-cols-2"}`}>
             <motion.button
               type="button"
               onClick={() => {
@@ -159,21 +161,23 @@ export function DesktopSidebar({
               <ScanBarcode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Barcode</span>
             </motion.button>
-            <motion.button
-              type="button"
-              onClick={() => {
-                triggerHaptic(8);
-                onDirectAction("ai-scan");
-              }}
-              whileHover={{ scale: 1.02, y: -1 }}
-              whileTap={{ scale: 0.96 }}
-              transition={SPRING_SNAPPY}
-              aria-label="Open photo scanner"
-              className="h-8 px-2.5 rounded-full liquid-pill-glass text-foreground text-[11px] font-semibold flex items-center justify-center gap-1.5"
-            >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>AI Scan</span>
-            </motion.button>
+            {!isLocalOnly && (
+              <motion.button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8);
+                  onDirectAction("ai-scan");
+                }}
+                whileHover={{ scale: 1.02, y: -1 }}
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                aria-label="Open photo scanner"
+                className="h-8 px-2.5 rounded-full liquid-pill-glass text-foreground text-[11px] font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>AI Scan</span>
+              </motion.button>
+            )}
           </div>
         </div>
 

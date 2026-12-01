@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useLoggerStore, formatHumanDate } from "@/stores/logger-store";
 import { useOptionalTheme } from "@/components/theme/theme-provider";
+import { useLocalOnlyConfig } from "@/lib/config/local-only";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 import { db } from "@/lib/db/opencalory-db";
 import { copyLogsFromDate, offsetIsoDate } from "@/lib/recipes/recipe-builder";
@@ -97,6 +98,7 @@ function CommandPaletteDialog() {
   const showUndoToast = useLoggerStore((s) => s.showUndoToast);
 
   const themeCtx = useOptionalTheme();
+  const { isLocalOnly } = useLocalOnlyConfig();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [foodSearchResult, setFoodSearchResult] = useState<{
@@ -181,26 +183,30 @@ function CommandPaletteDialog() {
         id: "action-barcode",
         section: "Log & Actions",
         label: "Scan Barcode",
-        hint: "Packaged food lookup & OCR",
+        hint: isLocalOnly ? "Packaged food lookup" : "Packaged food lookup & OCR",
         icon: ScanBarcode,
         onSelect: closeAnd(() => openSheet("barcode")),
       },
-      {
-        id: "action-ai-scan",
-        section: "Log & Actions",
-        label: "AI Meal Photo Scan",
-        hint: "Estimate portions from meal photo",
-        icon: Sparkles,
-        onSelect: closeAnd(() => openSheet("ai-scan")),
-      },
-      {
-        id: "action-meal-ideas",
-        section: "Log & Actions",
-        label: "AI Meal Ideas",
-        hint: "Fill My Remaining Macros",
-        icon: Sparkles,
-        onSelect: closeAnd(() => openSheet("meal-ideas")),
-      },
+      ...(isLocalOnly
+        ? []
+        : [
+            {
+              id: "action-ai-scan",
+              section: "Log & Actions" as const,
+              label: "AI Meal Photo Scan",
+              hint: "Estimate portions from meal photo",
+              icon: Sparkles,
+              onSelect: closeAnd(() => openSheet("ai-scan")),
+            },
+            {
+              id: "action-meal-ideas",
+              section: "Log & Actions" as const,
+              label: "AI Meal Ideas",
+              hint: "Fill My Remaining Macros",
+              icon: Sparkles,
+              onSelect: closeAnd(() => openSheet("meal-ideas")),
+            },
+          ]),
       {
         id: "action-log-weight",
         section: "Log & Actions",
@@ -374,6 +380,7 @@ function CommandPaletteDialog() {
   }, [
     activeDate,
     foodMatches,
+    isLocalOnly,
     openSheet,
     query,
     setActiveDate,

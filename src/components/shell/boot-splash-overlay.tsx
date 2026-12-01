@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Check, Lock, ShieldCheck } from "lucide-react";
+import { Check, HardDrive, Lock, ShieldCheck } from "lucide-react";
 import { SyncUnlockCard } from "@/components/auth/sync-unlock-modal";
 
 export type BootOverlayMode = "checking" | "confirmed" | "locked";
@@ -12,6 +12,7 @@ export interface BootSplashOverlayProps {
   statusLabel: string;
   mode?: BootOverlayMode;
   onUnlocked?: () => void;
+  onContinueLocalOnly?: () => void;
 }
 
 /**
@@ -26,6 +27,7 @@ export function BootSplashOverlay({
   statusLabel,
   mode = "checking",
   onUnlocked,
+  onContinueLocalOnly,
 }: BootSplashOverlayProps) {
   if (!visible) return null;
 
@@ -185,6 +187,22 @@ export function BootSplashOverlay({
             </div>
 
             <SyncUnlockCard compact onUnlocked={onUnlocked} />
+
+            {onContinueLocalOnly && (
+              <div className="pt-3 border-t border-border/50 space-y-2">
+                <button
+                  type="button"
+                  onClick={onContinueLocalOnly}
+                  className="touch-target tactile-press w-full py-2.5 px-4 rounded-full liquid-pill-glass text-xs font-semibold text-foreground hover:bg-surface-sub/80 flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-foreground/80 shrink-0" aria-hidden="true" />
+                  <span>Continue in Local-Only Mode</span>
+                </button>
+                <p className="text-[11px] leading-relaxed text-center text-muted-foreground">
+                  Stores everything on this device with Cloud Sync &amp; AI hidden. Server endpoints stay locked behind the passphrase. You can change this anytime in Settings.
+                </p>
+              </div>
+            )}
           </div>
         )}
       </div>

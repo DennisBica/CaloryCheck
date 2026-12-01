@@ -25,6 +25,10 @@ import {
 import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
 import { MealCategorySelect } from '@/components/log/diary-entries-view';
 import { useLoggerStore } from '@/stores/logger-store';
+import {
+  isOnlineFoodSearchAllowed,
+  useLocalOnlyConfig,
+} from '@/lib/config/local-only';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 import { filterStaples } from '@/lib/foods/staples-search';
 import {
@@ -113,6 +117,8 @@ function FoodSearchContent({
   const searchInitialQuery = useLoggerStore((s) => s.searchInitialQuery);
   const setSearchInitialQuery = useLoggerStore((s) => s.setSearchInitialQuery);
   const showUndoToast = useLoggerStore((s) => s.showUndoToast);
+  const { isLocalOnly, allowOnlineFoodSearch } = useLocalOnlyConfig();
+  const onlineSearchEnabled = !isLocalOnly || allowOnlineFoodSearch;
 
   const effectiveDate = date ?? storeDate;
   const [selectedMealSlot, setSelectedMealSlot] = useState<string>(
@@ -137,6 +143,7 @@ function FoodSearchContent({
     () => new Map()
   );
   const [onlineResults, setOnlineResults] = useState<FoodItem[]>(() => {
+    if (!isOnlineFoodSearchAllowed()) return [];
     const initKey = (searchInitialQuery || '').trim().toLowerCase();
     return initKey ? (onlineQueryCache.get(initKey) ?? []) : [];
   });
@@ -256,6 +263,7 @@ function FoodSearchContent({
 
   const runOnlineSearch = React.useCallback(async (trimmedQuery: string, normKey: string) => {
     if (!trimmedQuery || !normKey) return;
+    if (!isOnlineFoodSearchAllowed()) return;
     if (onlineAbortRef.current) {
       onlineAbortRef.current.abort();
     }
@@ -327,7 +335,7 @@ function FoodSearchContent({
       setOnlineError(null);
       return;
     }
-    const cachedHit = onlineQueryCache.get(normKey);
+    const cachedHit = onlineSearchEnabled ? onlineQueryCache.get(normKey) : undefined;
     if (cachedHit) {
       setOnlineResults(cachedHit);
       setIsOnlineLoading(false);
@@ -420,6 +428,7 @@ function FoodSearchContent({
     const trimmed = query.trim();
     const normKey = trimmed.toLowerCase();
     if (!trimmed) return;
+    if (!onlineSearchEnabled) return;
     if (catalogSettledQuery !== normKey) return;
     if (onlineQueryCache.has(normKey)) return;
     if (localMergedFoods.length >= 5) return;
@@ -434,7 +443,13 @@ function FoodSearchContent({
     return () => {
       cancelled = true;
     };
-  }, [query, catalogSettledQuery, localMergedFoods.length, runOnlineSearch]);
+  }, [
+    query,
+    catalogSettledQuery,
+    localMergedFoods.length,
+    onlineSearchEnabled,
+    runOnlineSearch,
+  ]);
 
   // History lookup map decoupled from live catalogResults/onlineResults so typing never recomputes 60-day history
   const historyFoodsById = React.useMemo(() => {
@@ -521,8 +536,9 @@ function FoodSearchContent({
     }
 
     const matchingRecipes = searchCustomRecipes(customRecipes, trimmed, 12);
+    const activeOnlineResults = onlineSearchEnabled ? onlineResults : [];
     const combinedFoods = deduplicateSearchResults(
-      [...localMergedFoods, ...onlineResults],
+      [...localMergedFoods, ...activeOnlineResults],
       legacyAliasMap
     ).slice(0, 48);
 
@@ -555,6 +571,7 @@ function FoodSearchContent({
     customRecipes,
     localMergedFoods,
     onlineResults,
+    onlineSearchEnabled,
     legacyAliasMap,
     lastPortionMap,
   ]);
@@ -1143,7 +1160,7 @@ function FoodSearchContent({
             )}
 
             {/* Non-Blocking Online Status Indicator */}
-            {query.trim() && (isOnlineLoading || onlineError) && (
+            {onlineSearchEnabled && query.trim() && (isOnlineLoading || onlineError) && (
               <div className="flex items-center gap-1.5 px-1 text-[11px]">
                 {isOnlineLoading ? (
                   <>
@@ -1203,7 +1220,8 @@ function FoodSearchContent({
                       />
                     );
                   })}
-                  {trimmedQuery &&
+                  {onlineSearchEnabled &&
+                    trimmedQuery &&
                     !isOnlineLoading &&
                     !onlineQueryCache.has(normalizedQuery) && (
                       <div className="pt-1.5 pb-1">
@@ -1251,14 +1269,19 @@ function FoodSearchContent({
                   </svg>
                   <p>
                     {query.trim()
-                      ? 'No matching foods found.'
+                      ? onlineSearchEnabled
+                        ? 'No matching foods found.'
+                        : 'No matching offline foods found. Online food search is paused in Local-Only Mode (you can enable it anytime in Settings).'
                       : activeTab === 'pinned'
                         ? 'No pinned foods or recipes yet. Tap the pin button on any item to save it here.'
                         : activeTab === 'frequent'
                           ? 'No frequent logs in the last 60 days yet.'
-                          : 'Search offline catalog, regional foods, or online databases above.'}
+                          : onlineSearchEnabled
+                            ? 'Search offline catalog, regional foods, or online databases above.'
+                            : 'Search your offline catalog and custom foods above.'}
                   </p>
-                  {query.trim() &&
+                  {onlineSearchEnabled &&
+                    query.trim() &&
                     !onlineQueryCache.has(query.trim().toLowerCase()) && (
                       <button
                         type="button"
