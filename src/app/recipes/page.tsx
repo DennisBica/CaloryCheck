@@ -490,13 +490,13 @@ export default function RecipesPage() {
                               {recipe.ingredients?.length || 0} ingredient
                               {recipe.ingredients?.length === 1 ? '' : 's'}
                             </span>
-                            <span>Â·</span>
+                            <span>·</span>
                             <span>
                               {recipe.basis === 'perServing'
                                 ? `${recipe.defaultServings} serving${recipe.defaultServings > 1 ? 's' : ''}`
                                 : 'per 100g'}
                             </span>
-                            <span>Â·</span>
+                            <span>·</span>
                             <span>{recipe.totalGrams}g raw</span>
                           </div>
                           {hasCookedWeight && (
@@ -607,7 +607,7 @@ export default function RecipesPage() {
                                 .map((ing) => ing.name)
                                 .filter(Boolean)
                                 .slice(0, 4)
-                                .join(' Â· ') +
+                                .join(' · ') +
                               (recipe.ingredients.length > 4
                                 ? ` +${recipe.ingredients.length - 4}`
                                 : '')

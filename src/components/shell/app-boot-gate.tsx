@@ -97,7 +97,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         await waitMinHold();
         if (!isMountedRef.current) return;
-        revealApp("Offline Â· Local Mode");
+        revealApp("Offline · Local Mode");
         return;
       }
 
@@ -139,7 +139,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         await waitMinHold();
         if (!isMountedRef.current) return;
         // Network unreachable / timeout -> offline-first local mode
-        revealApp("Offline Â· Local Mode");
+        revealApp("Offline · Local Mode");
       }
     }
 

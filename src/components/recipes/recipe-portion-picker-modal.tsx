@@ -222,11 +222,11 @@ export function RecipePortionPickerModal({
               Log {recipe.name}
             </h2>
             <p className="text-[11px] text-muted-foreground tabular-nums">
-              {recipe.basis === 'perServing' ? 'Per serving' : 'Per 100g'} Â·{' '}
+              {recipe.basis === 'perServing' ? 'Per serving' : 'Per 100g'} ·{' '}
               {recipe.cookedWeightGrams && recipe.cookedWeightGrams > 0
                 ? `${recipe.cookedWeightGrams}g cooked (${recipe.totalGrams}g raw)`
                 : `${recipe.totalGrams}g batch`}{' '}
-              Â· {defaultServings} serving{defaultServings > 1 ? 's' : ''}
+              · {defaultServings} serving{defaultServings > 1 ? 's' : ''}
             </p>
           </div>
           <button

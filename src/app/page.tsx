@@ -611,7 +611,7 @@ export default function HomePage() {
                     onClick={() => triggerHaptic(8)}
                     title={
                       rolling7d.rolling7dSummary.loggedDays > 0
-                        ? `7D avg ${Math.round(rolling7d.avgCalories).toLocaleString('en-US')} kcal â€” Open Trends`
+                        ? `7D avg ${Math.round(rolling7d.avgCalories).toLocaleString('en-US')} kcal — Open Trends`
                         : 'Open Trends'
                     }
                     className="touch-target tactile-press flex items-center gap-2 sm:gap-3 min-w-0 flex-1"
@@ -741,7 +741,7 @@ export default function HomePage() {
                             </div>
                             <div className="text-xs text-muted-foreground tabular-nums mt-0.5 truncate">
                               {formatEntryAmount(log.amount)} {log.unit}
-                              {entryTime ? ` Â· ${entryTime}` : ''}
+                              {entryTime ? ` · ${entryTime}` : ''}
                             </div>
                           </button>
 
@@ -757,11 +757,11 @@ export default function HomePage() {
                                 <span className="text-[var(--macro-protein)]">
                                   {Math.round(log.nutritionSnapshot?.protein ?? 0).toLocaleString()}P
                                 </span>{' '}
-                                Â·{' '}
+                                ·{' '}
                                 <span className="text-[var(--macro-carbs)]">
                                   {Math.round(log.nutritionSnapshot?.carbs ?? 0).toLocaleString()}C
                                 </span>{' '}
-                                Â·{' '}
+                                ·{' '}
                                 <span className="text-[var(--macro-fat)]">
                                   {Math.round(log.nutritionSnapshot?.fat ?? 0).toLocaleString()}F
                                 </span>

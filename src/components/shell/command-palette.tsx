@@ -362,7 +362,7 @@ function CommandPaletteDialog() {
       id: `food-${food.id}`,
       section: "Staple Foods",
       label: food.name,
-      hint: `${food.nutrientsPerBasis.calories} kcal Â· ${food.nutrientsPerBasis.protein}P ${food.nutrientsPerBasis.carbs}C ${food.nutrientsPerBasis.fat}F`,
+      hint: `${food.nutrientsPerBasis.calories} kcal · ${food.nutrientsPerBasis.protein}P ${food.nutrientsPerBasis.carbs}C ${food.nutrientsPerBasis.fat}F`,
       icon: Plus,
       onSelect: closeAnd(() => {
         setSearchInitialQuery(food.name);

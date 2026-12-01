@@ -193,7 +193,7 @@ function QuickAddContent({ date, mealSlot, onClose }: QuickAddContentProps) {
     if (safeCal > 10000 && !confirmHighCalories) {
       setConfirmHighCalories(true);
       setErrorMessage(
-        `Double-check ${Math.round(safeCal).toLocaleString()} kcal â€” tap "Confirm & Log" if this entry is intentional.`
+        `Double-check ${Math.round(safeCal).toLocaleString()} kcal — tap "Confirm & Log" if this entry is intentional.`
       );
       return;
     }

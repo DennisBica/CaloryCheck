@@ -1131,7 +1131,7 @@ export function AiMealScannerSheet({
                   />
                 </div>
               ) : (
-                /* Describe Meal (Text-Only Mode â€” strictly no voice/microphone UI) */
+                /* Describe Meal (Text-Only Mode — strictly no voice/microphone UI) */
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <label

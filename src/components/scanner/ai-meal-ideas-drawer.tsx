@@ -518,7 +518,7 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
                           />
                           <span>{item.name}</span>
                           <span className="text-muted-foreground">
-                            Â· {Math.round(item.grams)}g
+                            · {Math.round(item.grams)}g
                           </span>
                         </span>
                       ))}

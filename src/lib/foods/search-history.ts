@@ -389,7 +389,7 @@ export function searchCustomRecipes(
   }
 
   const tokens = trimmed
-    .replace(/['â€™.,()-]/g, ' ')
+    .replace(/['’.,()-]/g, ' ')
     .split(/\s+/)
     .filter(Boolean);
   if (tokens.length === 0) return [];

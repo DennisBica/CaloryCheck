@@ -246,7 +246,7 @@ function CopyFromDateContent({
             <div className="flex items-center justify-between gap-2 px-1 text-xs">
               <span className="text-muted-foreground tabular-nums">
                 <strong className="text-foreground">{selectedEntries.length}</strong> of{' '}
-                {entries.length} selected Â·{' '}
+                {entries.length} selected ·{' '}
                 <strong className="text-[var(--macro-calories)]">
                   {selectedCalories.toLocaleString()} kcal
                 </strong>
@@ -316,11 +316,11 @@ function CopyFromDateContent({
                           <span className="text-[var(--macro-protein)]">
                             {Math.round(snap?.protein ?? 0)}P
                           </span>{' '}
-                          Â·{' '}
+                          ·{' '}
                           <span className="text-[var(--macro-carbs)]">
                             {Math.round(snap?.carbs ?? 0)}C
                           </span>{' '}
-                          Â·{' '}
+                          ·{' '}
                           <span className="text-[var(--macro-fat)]">
                             {Math.round(snap?.fat ?? 0)}F
                           </span>

@@ -66,7 +66,7 @@ export function CentralDbStatusCard() {
     if (!status) return null;
     if (status.mode === 'turso-cloud') return 'Turso Cloud (libSQL)';
     if (status.mode === 'vercel-ephemeral') {
-      return 'Ephemeral (/tmp) â€” Set TURSO_DATABASE_URL';
+      return 'Ephemeral (/tmp) — Set TURSO_DATABASE_URL';
     }
     return status.label || 'Local SQLite (opencalory.db)';
   })();

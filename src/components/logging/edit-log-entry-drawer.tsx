@@ -661,7 +661,7 @@ function EditLogEntryContent({
                 {directMacroEdit ? directName.trim() || entry.name : entry.name}
               </h2>
               <p className="text-[11px] text-muted-foreground uppercase tracking-wider">
-                {entry.source.replace('_', ' ')} Â· {logDate || entry.date}
+                {entry.source.replace('_', ' ')} · {logDate || entry.date}
               </p>
             </div>
           </div>
