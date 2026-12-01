@@ -5,7 +5,7 @@ import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
 import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
-export const maxDuration = 60;
+export const maxDuration = 240;
 
 export async function POST(request: Request) {
   return runDiagnosedRoute('ai_label_ocr', () => handlePost(request), {

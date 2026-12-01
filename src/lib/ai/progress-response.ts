@@ -1,18 +1,25 @@
 import { AiServiceError } from './ai-service-error';
 import type { AiProgressEvent, AiProgressPhase } from './meal-scan-progress';
 
+export const AI_TIMEOUT_HEADER = 'X-AI-Timeout-Ms';
+
 const PROGRESS_STREAM_HEADERS = {
   'Content-Type': 'application/x-ndjson; charset=utf-8',
   'Cache-Control': 'no-store, no-cache, no-transform, must-revalidate, proxy-revalidate, max-age=0',
   'X-Accel-Buffering': 'no',
 };
 
+export interface ProgressStreamResponseOptions {
+  timeoutMs?: number;
+}
+
 /**
  * Wraps an async server task in a streaming NDJSON `Response` emitting
  * typed `AiProgressEvent<T>` frames (`progress`, `result`, `error`).
  */
 export function createProgressStreamResponse<T>(
-  run: (emit: (phase: AiProgressPhase, chunks?: number, message?: string) => void) => Promise<T>
+  run: (emit: (phase: AiProgressPhase, chunks?: number, message?: string) => void) => Promise<T>,
+  options?: ProgressStreamResponseOptions
 ): Response {
   const encoder = new TextEncoder();
   let closed = false;
@@ -74,8 +81,17 @@ export function createProgressStreamResponse<T>(
     },
   });
 
+  const headers: Record<string, string> = { ...PROGRESS_STREAM_HEADERS };
+  if (
+    typeof options?.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+  ) {
+    headers[AI_TIMEOUT_HEADER] = String(Math.round(options.timeoutMs));
+  }
+
   return new Response(stream, {
     status: 200,
-    headers: PROGRESS_STREAM_HEADERS,
+    headers,
   });
 }

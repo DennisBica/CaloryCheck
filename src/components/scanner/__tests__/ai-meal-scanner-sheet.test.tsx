@@ -4,7 +4,10 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { useLoggerStore, type AiDraftItem } from '@/stores/logger-store';
 import { db } from '@/lib/db/opencalory-db';
 import { AiMealScannerSheet, tryDeterministicRefine } from '../ai-meal-scanner-sheet';
-import { POST as postMealScan } from '@/app/api/ai/meal-scan/route';
+import { POST as postMealScan, maxDuration as mealScanMaxDuration } from '@/app/api/ai/meal-scan/route';
+import { maxDuration as labelOcrMaxDuration } from '@/app/api/ai/label-ocr/route';
+import { maxDuration as refineMaxDuration } from '@/app/api/ai/refine/route';
+import { maxDuration as healthMaxDuration } from '@/app/api/ai/health/route';
 import { clearAiRuntimeCaches } from '@/lib/ai/openai-compat';
 import { consumeProgressStream, type AiProgressPhase } from '@/lib/ai/meal-scan-progress';
 import { AppShell } from '@/components/shell/app-shell';
@@ -1313,5 +1316,114 @@ describe('Task 10: AI Meal Scanner Sheet & HITL Review', () => {
 
     expect(capturedSignal?.aborted).toBe(true);
     expect(screen.queryByTestId('meal-scan-progress')).not.toBeInTheDocument();
+  });
+
+  test('AI generation routes export maxDuration = 240 while health stays at 60', () => {
+    expect(mealScanMaxDuration).toBe(240);
+    expect(labelOcrMaxDuration).toBe(240);
+    expect(refineMaxDuration).toBe(240);
+    expect(healthMaxDuration).toBe(60);
+  });
+
+  test('POST /api/ai/meal-scan sets X-AI-Timeout-Ms header and emits provider_connected keepalive during reasoning bursts', async () => {
+    vi.useFakeTimers();
+    const prevEnv = {
+      AI_BASE_URL: process.env.AI_BASE_URL,
+      AI_API_KEY: process.env.AI_API_KEY,
+      AI_MODEL: process.env.AI_MODEL,
+      SYNC_ACCESS_KEY: process.env.SYNC_ACCESS_KEY,
+      AI_OVERALL_TIMEOUT_MS: process.env.AI_OVERALL_TIMEOUT_MS,
+    };
+    try {
+      delete process.env.SYNC_ACCESS_KEY;
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-keepalive-test';
+      process.env.AI_MODEL = 'qwen-3.5-local';
+      clearAiRuntimeCaches();
+
+      const upstreamJson = JSON.stringify({
+        items: [
+          {
+            name: 'Cheeseburger',
+            grams: 120,
+            per100g: { calories: 250, protein: 13, carbs: 26, fat: 11, fiber: 1.5 },
+            microsPer100g: { sodiumMg: 550 },
+          },
+        ],
+      });
+      const encoder = new TextEncoder();
+
+      vi.spyOn(global, 'fetch').mockImplementation(async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            setTimeout(() => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"step 1"}}]}\n\n')
+              );
+            }, 16_000);
+            setTimeout(() => {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: upstreamJson } }] })}\n\n`
+                )
+              );
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              controller.close();
+            }, 20_000);
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      });
+
+      // Default X-AI-Timeout-Ms = 240000
+      const req1 = new Request('http://localhost/api/ai/meal-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ contextPrompt: 'mcdonalds cheeseburger' }),
+      });
+      const res1 = await postMealScan(req1);
+      expect(res1.headers.get('x-ai-timeout-ms')).toBe('240000');
+
+      const seen: Array<{ phase: AiProgressPhase; chunks?: number }> = [];
+      const payloadPromise = consumeProgressStream<{ items: Array<{ name: string }> }>(res1, {
+        onProgress: (phase, chunks) => seen.push({ phase, chunks }),
+      });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      const payload = await payloadPromise;
+
+      const firstReceivingIdx = seen.findIndex((p) => p.phase === 'receiving_output');
+      expect(firstReceivingIdx).toBeGreaterThan(-1);
+      const connectedBeforeContent = seen
+        .slice(0, firstReceivingIdx)
+        .filter((p) => p.phase === 'provider_connected');
+      expect(connectedBeforeContent.length).toBeGreaterThanOrEqual(2);
+      expect(payload.items[0].name).toBe('Cheeseburger');
+
+      // Custom AI_OVERALL_TIMEOUT_MS override reflected in header
+      process.env.AI_OVERALL_TIMEOUT_MS = '300000';
+      clearAiRuntimeCaches();
+      const req2 = new Request('http://localhost/api/ai/meal-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ contextPrompt: 'mcdonalds cheeseburger' }),
+      });
+      const res2 = await postMealScan(req2);
+      expect(res2.headers.get('x-ai-timeout-ms')).toBe('300000');
+      const p2 = consumeProgressStream(res2);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await p2;
+    } finally {
+      vi.useRealTimers();
+      process.env.AI_BASE_URL = prevEnv.AI_BASE_URL;
+      process.env.AI_API_KEY = prevEnv.AI_API_KEY;
+      process.env.AI_MODEL = prevEnv.AI_MODEL;
+      process.env.SYNC_ACCESS_KEY = prevEnv.SYNC_ACCESS_KEY;
+      process.env.AI_OVERALL_TIMEOUT_MS = prevEnv.AI_OVERALL_TIMEOUT_MS;
+    }
   });
 });

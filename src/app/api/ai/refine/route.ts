@@ -7,7 +7,7 @@ import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 import type { Micronutrients } from '@/types/nutrition';
 
-export const maxDuration = 60;
+export const maxDuration = 240;
 
 export async function POST(request: Request) {
   return runDiagnosedRoute('ai_refine', () => handlePost(request), {

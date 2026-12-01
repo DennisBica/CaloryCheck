@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   getServerAiConfig,
+  getServerAiTimeouts,
   callVisionChatCompletion,
   AiServiceError,
 } from '@/lib/ai/openai-compat';
@@ -16,12 +17,11 @@ import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
 import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
-export const maxDuration = 60;
+export const maxDuration = 240;
 
-const MEAL_IDEAS_INITIAL_TIMEOUT_MS = 30_000;
-const MEAL_IDEAS_STALL_TIMEOUT_MS = 25_000;
 const CHUNK_EMIT_INTERVAL_MS = 120;
 const CHUNK_EMIT_STEP = 4;
+const KEEPALIVE_EMIT_INTERVAL_MS = 15_000;
 
 function isFiniteNumber(val: unknown): val is number {
   return typeof val === 'number' && Number.isFinite(val);
@@ -172,6 +172,7 @@ async function handlePost(request: Request) {
     let lastChunkEmitAt = 0;
     let lastEmittedChunks = 0;
     let latestChunks = 0;
+    let lastKeepaliveAt = 0;
 
     const rawAiOutput = await callVisionChatCompletion(
       [
@@ -183,22 +184,30 @@ async function handlePost(request: Request) {
       {
         temperature: 0.3,
         maxTokens: 3000,
-        timeoutMs: MEAL_IDEAS_INITIAL_TIMEOUT_MS,
         signal: request.signal,
         ...(emit
           ? {
               stream: true,
-              initialTimeoutMs: MEAL_IDEAS_INITIAL_TIMEOUT_MS,
-              stallTimeoutMs: MEAL_IDEAS_STALL_TIMEOUT_MS,
               onPhase: (phase: AiProgressPhase) => {
                 if (phase === 'receiving_output') {
                   return;
+                }
+                if (phase === 'provider_connected') {
+                  lastKeepaliveAt = Date.now();
                 }
                 if (phase === 'finalizing' && latestChunks > lastEmittedChunks) {
                   lastEmittedChunks = latestChunks;
                   emit('receiving_output', latestChunks);
                 }
                 emit(phase);
+              },
+              onActivity: () => {
+                if (latestChunks > 0) return;
+                const now = Date.now();
+                if (now - lastKeepaliveAt >= KEEPALIVE_EMIT_INTERVAL_MS) {
+                  lastKeepaliveAt = now;
+                  emit('provider_connected');
+                }
               },
               onChunk: ({ chunks }: { chunks: number; bytes: number }) => {
                 latestChunks = chunks;
@@ -237,7 +246,9 @@ async function handlePost(request: Request) {
   };
 
   if (wantsProgressStream(request)) {
-    return createProgressStreamResponse((emit) => runMealIdeas(emit));
+    return createProgressStreamResponse((emit) => runMealIdeas(emit), {
+      timeoutMs: getServerAiTimeouts().overallTimeoutMs,
+    });
   }
 
   try {

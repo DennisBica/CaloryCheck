@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
-import { getServerAiConfig, callVisionChatCompletion, AiServiceError } from '@/lib/ai/openai-compat';
+import {
+  getServerAiConfig,
+  getServerAiTimeouts,
+  callVisionChatCompletion,
+  AiServiceError,
+} from '@/lib/ai/openai-compat';
 import { parseAiJsonResponse, AiMealScanResponseSchema } from '@/lib/ai/schemas';
 import { createProgressStreamResponse } from '@/lib/ai/progress-response';
 import { wantsProgressStream, type AiProgressPhase } from '@/lib/ai/meal-scan-progress';
@@ -8,13 +13,11 @@ import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
 import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
-export const maxDuration = 60;
+export const maxDuration = 240;
 
-const PHOTO_INITIAL_TIMEOUT_MS = 45_000;
-const TEXT_INITIAL_TIMEOUT_MS = 30_000;
-const ACTIVE_STALL_TIMEOUT_MS = 25_000;
 const CHUNK_EMIT_INTERVAL_MS = 120;
 const CHUNK_EMIT_STEP = 4;
+const KEEPALIVE_EMIT_INTERVAL_MS = 15_000;
 
 export async function POST(request: Request) {
   return runDiagnosedRoute('ai_meal_scan', () => handlePost(request), {
@@ -97,7 +100,6 @@ async function handlePost(request: Request) {
     .filter(Boolean)
     .join('\n');
 
-  const initialTimeoutMs = trimmedImage ? PHOTO_INITIAL_TIMEOUT_MS : TEXT_INITIAL_TIMEOUT_MS;
   const userContent = trimmedImage
     ? [
         { type: 'text', text: promptText },
@@ -116,6 +118,7 @@ async function handlePost(request: Request) {
     let lastChunkEmitAt = 0;
     let lastEmittedChunks = 0;
     let latestChunks = 0;
+    let lastKeepaliveAt = 0;
 
     const rawAiOutput = await callVisionChatCompletion(
       [
@@ -127,22 +130,30 @@ async function handlePost(request: Request) {
       {
         temperature: 0,
         maxTokens: 3200,
-        timeoutMs: initialTimeoutMs,
         signal: request.signal,
         ...(emit
           ? {
               stream: true,
-              initialTimeoutMs,
-              stallTimeoutMs: ACTIVE_STALL_TIMEOUT_MS,
               onPhase: (phase: AiProgressPhase) => {
                 if (phase === 'receiving_output') {
                   return;
+                }
+                if (phase === 'provider_connected') {
+                  lastKeepaliveAt = Date.now();
                 }
                 if (phase === 'finalizing' && latestChunks > lastEmittedChunks) {
                   lastEmittedChunks = latestChunks;
                   emit('receiving_output', latestChunks);
                 }
                 emit(phase);
+              },
+              onActivity: () => {
+                if (latestChunks > 0) return;
+                const now = Date.now();
+                if (now - lastKeepaliveAt >= KEEPALIVE_EMIT_INTERVAL_MS) {
+                  lastKeepaliveAt = now;
+                  emit('provider_connected');
+                }
               },
               onChunk: ({ chunks }: { chunks: number; bytes: number }) => {
                 latestChunks = chunks;
@@ -176,7 +187,9 @@ async function handlePost(request: Request) {
   };
 
   if (wantsProgressStream(request)) {
-    return createProgressStreamResponse((emit) => runMealScan(emit));
+    return createProgressStreamResponse((emit) => runMealScan(emit), {
+      timeoutMs: getServerAiTimeouts().overallTimeoutMs,
+    });
   }
 
   try {
