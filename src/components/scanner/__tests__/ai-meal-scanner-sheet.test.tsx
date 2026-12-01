@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { useLoggerStore, type AiDraftItem } from '@/stores/logger-store';
 import { db } from '@/lib/db/opencalory-db';
 import { AiMealScannerSheet, tryDeterministicRefine } from '../ai-meal-scanner-sheet';
@@ -1424,6 +1424,184 @@ describe('Task 10: AI Meal Scanner Sheet & HITL Review', () => {
       process.env.AI_MODEL = prevEnv.AI_MODEL;
       process.env.SYNC_ACCESS_KEY = prevEnv.SYNC_ACCESS_KEY;
       process.env.AI_OVERALL_TIMEOUT_MS = prevEnv.AI_OVERALL_TIMEOUT_MS;
+    }
+  });
+
+  test('does not auto-retry 504 timeout errors from /api/ai/meal-scan', async () => {
+    const encoder = new TextEncoder();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/api/ai/meal-scan')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `${JSON.stringify({
+                  type: 'error',
+                  error: 'AI request exceeded maximum duration',
+                  status: 504,
+                })}\n`
+              )
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'X-AI-Timeout-Ms': '240000',
+          },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    render(<AiMealScannerSheet open date="2026-11-14" mealSlot="lunch" onClose={() => {}} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /describe meal/i }));
+    fireEvent.change(screen.getByPlaceholderText(/2 boiled eggs, 150g white rice/i), {
+      target: { value: 'mcdonalds cheeseburger' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /analyze meal/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/AI request exceeded maximum duration/i)).toBeInTheDocument();
+    });
+
+    const scanCalls = fetchSpy.mock.calls.filter(([input]) =>
+      String(input).startsWith('/api/ai/meal-scan')
+    );
+    expect(scanCalls).toHaveLength(1);
+  });
+
+  test('extends client safety timeout using X-AI-Timeout-Ms header so a 260s scan completes', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('/api/ai/meal-scan')) {
+          const sig = init?.signal;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const timer = setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode(
+                    `${JSON.stringify({
+                      type: 'result',
+                      data: {
+                        items: [
+                          {
+                            name: 'Slow Local Cheeseburger',
+                            grams: 120,
+                            per100g: { calories: 250, protein: 13, carbs: 26, fat: 11, fiber: 1.5 },
+                          },
+                        ],
+                      },
+                    })}\n`
+                  )
+                );
+                controller.close();
+              }, 260_000);
+              sig?.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  controller.error(new DOMException('Aborted', 'AbortError'));
+                },
+                { once: true }
+              );
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/x-ndjson; charset=utf-8',
+              'X-AI-Timeout-Ms': '360000',
+            },
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+
+      render(<AiMealScannerSheet open date="2026-11-14" mealSlot="lunch" onClose={() => {}} />);
+
+      fireEvent.click(screen.getByRole('tab', { name: /describe meal/i }));
+      fireEvent.change(screen.getByPlaceholderText(/2 boiled eggs, 150g white rice/i), {
+        target: { value: 'mcdonalds cheeseburger' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /analyze meal/i }));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250_000);
+      });
+      expect(screen.getByTestId('meal-scan-progress')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(screen.getByText('Slow Local Cheeseburger')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('falls back to 250s default client timeout on invalid X-AI-Timeout-Ms and aborts without auto-retrying', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('/api/ai/meal-scan')) {
+          const sig = init?.signal;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              sig?.addEventListener(
+                'abort',
+                () => {
+                  controller.error(new DOMException('Aborted', 'AbortError'));
+                },
+                { once: true }
+              );
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/x-ndjson; charset=utf-8',
+              'X-AI-Timeout-Ms': 'invalid',
+            },
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+
+      render(<AiMealScannerSheet open date="2026-11-14" mealSlot="lunch" onClose={() => {}} />);
+
+      fireEvent.click(screen.getByRole('tab', { name: /describe meal/i }));
+      fireEvent.change(screen.getByPlaceholderText(/2 boiled eggs, 150g white rice/i), {
+        target: { value: 'hanging scan' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /analyze meal/i }));
+
+      // Still active at 249.999s (proves 65s cap is gone)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(249_999);
+      });
+      expect(screen.getByTestId('meal-scan-progress')).toBeInTheDocument();
+
+      // Aborts cleanly at 250s on attempt 1 without retrying
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+
+      const scanCalls = fetchSpy.mock.calls.filter(([input]) =>
+        String(input).startsWith('/api/ai/meal-scan')
+      );
+      expect(scanCalls).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
