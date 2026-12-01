@@ -18,8 +18,8 @@ import {
 import { useRouteDirection } from "@/components/motion/route-direction-context";
 import { QuickAddDrawer } from "@/components/logging/quick-add-drawer";
 import { FoodSearchDrawer } from "@/components/logging/food-search-drawer";
+import { OnboardingWizardGate } from "@/components/onboarding/onboarding-wizard-gate";
 import { useLoggerStore } from "@/stores/logger-store";
-import { ensureDefaultUserGoals } from "@/lib/nutrition/goals";
 import { db } from "@/lib/db/opencalory-db";
 import { isCloudSyncEnabled, syncWithCentralDb } from "@/lib/db/cloud-sync";
 import { useLocalOnlyConfig } from "@/lib/config/local-only";
@@ -159,6 +159,7 @@ function SyncAuthModal() {
 
 export function AppShell({ children, onQuickAction }: AppShellProps) {
   const [isDockOpen, setIsDockOpen] = useState(false);
+  const [initialSyncDone, setInitialSyncDone] = useState(false);
   const pathname = usePathname() ?? "/";
   const { direction: routeDirection } = useRouteDirection();
   const hasQuickSearchBar =
@@ -243,21 +244,19 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
     let cancelled = false;
 
     async function initData() {
-      if (isCloudSyncEnabled()) {
+      if (!isLocalOnly && isCloudSyncEnabled()) {
         await syncWithCentralDb(db).catch((err) => {
           console.error("Central DB sync warning:", err);
         });
       }
       if (!cancelled) {
-        await ensureDefaultUserGoals().catch((err) => {
-          console.error("Failed to seed default user goals:", err);
-        });
+        setInitialSyncDone(true);
       }
     }
 
-    initData();
+    void initData();
 
-    if (!isCloudSyncEnabled()) {
+    if (isLocalOnly || !isCloudSyncEnabled()) {
       return () => {
         cancelled = true;
       };
@@ -276,7 +275,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
       window.removeEventListener("focus", handleVisibility);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, []);
+  }, [isLocalOnly]);
 
   const handleAction = (action: QuickActionType) => {
     triggerHaptic(8);
@@ -312,6 +311,8 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
         }`}
       >
         {syncAuthLocked && !isLocalOnly && <SyncAuthModal />}
+
+        <OnboardingWizardGate initialSyncDone={initialSyncDone} />
 
         <AnimatePresence initial={false}>
           <PageTransitionStage

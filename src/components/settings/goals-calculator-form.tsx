@@ -13,9 +13,11 @@ import {
   ChevronDown,
   CalendarRange,
   SlidersHorizontal,
+  Sparkles,
   RotateCcw,
 } from 'lucide-react';
 import { db } from '@/lib/db/opencalory-db';
+import { useLoggerStore } from '@/stores/logger-store';
 import {
   calculateMifflinStJeorTargets,
   DEFAULT_RDA_MICROS,
@@ -131,6 +133,8 @@ function toDailyMacroTargets(t: {
 }
 
 export function GoalsCalculatorForm() {
+  const openOnboarding = useLoggerStore((s) => s.openOnboarding);
+  const isOnboardingOpen = useLoggerStore((s) => s.isOnboardingOpen);
   const [targetMode, setTargetMode] = useState<'calculator' | 'custom'>('calculator');
   const [unitSystem, setUnitSystem] = useState<UnitSystem>('metric');
   const weightUnit: 'kg' | 'lb' = unitSystem === 'imperial' ? 'lb' : 'kg';
@@ -259,8 +263,10 @@ export function GoalsCalculatorForm() {
         console.error('Failed to load user goals profile:', err);
       }
     }
-    void loadGoals();
-  }, []);
+    if (!isOnboardingOpen) {
+      void loadGoals();
+    }
+  }, [isOnboardingOpen]);
 
   const calculatedTargets = useMemo(() => {
     return calculateMifflinStJeorTargets({
@@ -562,38 +568,55 @@ export function GoalsCalculatorForm() {
           </div>
         </div>
 
-        {/* Mode Toggle: Calculator | Custom Targets */}
-        <div
-          role="tablist"
-          aria-label="Target calculation mode"
-          className="inline-flex items-center p-1 rounded-full bg-surface-sub border border-border/40"
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            role="tab"
-            aria-selected={targetMode === 'calculator'}
-            onClick={() => handleModeSwitch('calculator')}
-            className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
-              targetMode === 'calculator'
-                ? 'bg-foreground text-background shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
+            onClick={() => {
+              triggerHaptic(8);
+              openOnboarding();
+            }}
+            className="touch-target tactile-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-pill-glass text-xs font-semibold text-foreground"
           >
-            Calculator
+            <Sparkles
+              className="w-3.5 h-3.5 text-[var(--macro-calories)]"
+              aria-hidden="true"
+            />
+            <span>Redo Guided Setup</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={targetMode === 'custom'}
-            onClick={() => handleModeSwitch('custom')}
-            className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
-              targetMode === 'custom'
-                ? 'bg-foreground text-background shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
+
+          {/* Mode Toggle: Calculator | Custom Targets */}
+          <div
+            role="tablist"
+            aria-label="Target calculation mode"
+            className="inline-flex items-center p-1 rounded-full bg-surface-sub border border-border/40"
           >
-            Custom Targets
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={targetMode === 'calculator'}
+              onClick={() => handleModeSwitch('calculator')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
+                targetMode === 'calculator'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Calculator
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={targetMode === 'custom'}
+              onClick={() => handleModeSwitch('custom')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
+                targetMode === 'custom'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Custom Targets
+            </button>
+          </div>
         </div>
       </div>
 

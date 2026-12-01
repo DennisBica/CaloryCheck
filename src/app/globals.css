@@ -1766,3 +1766,13 @@ progress.macro-progress::-moz-progress-bar {
     transition: none;
   }
 }
+
+dialog.onboarding-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.onboarding-dialog::backdrop {
+  background: rgba(8, 10, 14, 0.74);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

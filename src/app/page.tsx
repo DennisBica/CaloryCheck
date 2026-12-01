@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { AnimatePresence, motion } from 'motion/react';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -137,6 +137,7 @@ export default function HomePage() {
   const dateDirection = useLoggerStore((s) => s.dateDirection);
   const setActiveDate = useLoggerStore((s) => s.setActiveDate);
   const openSheet = useLoggerStore((s) => s.openSheet);
+  const openOnboarding = useLoggerStore((s) => s.openOnboarding);
   const setEditingEntry = useLoggerStore((s) => s.setEditingEntry);
   const showUndoToast = useLoggerStore((s) => s.showUndoToast);
   const { isLocalOnly } = useLocalOnlyConfig();
@@ -162,21 +163,24 @@ export default function HomePage() {
 
   const userGoals = useLiveQuery(() => db.userGoals.get('active'), []);
   const weightLogs = useLiveQuery(() => db.weightLogs.toArray(), []);
-  const [targetsPromptDismissed, setTargetsPromptDismissed] = useState(true);
-
-  useEffect(() => {
+  const [targetsPromptDismissed, setTargetsPromptDismissed] = useState<boolean>(() => {
     try {
-      const dismissed = window.localStorage?.getItem('opencalory-onboard-targets-dismissed') === '1';
-      setTargetsPromptDismissed(dismissed);
+      return (
+        typeof window !== 'undefined' &&
+        window.localStorage?.getItem('opencalory-onboard-targets-dismissed') === '1'
+      );
     } catch {
-      setTargetsPromptDismissed(false);
+      return false;
     }
-  }, []);
+  });
 
   const showFirstRunTargetsCard =
     !targetsPromptDismissed &&
     userGoals !== undefined &&
-    (!userGoals || !userGoals.updatedAt || userGoals.updatedAt === 0);
+    Boolean(userGoals?.onboardingDismissedAt) &&
+    !userGoals?.onboardingCompletedAt &&
+    !userGoals?.profile &&
+    userGoals?.targetMode !== 'custom';
 
   const fallbackGoals: UserGoals = useMemo(
     () => ({
@@ -520,21 +524,24 @@ export default function HomePage() {
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-bold text-foreground">
-                  Calibrate your daily targets
+                  Personalize your daily targets
                 </p>
                 <p className="text-[11px] text-muted-foreground leading-snug">
-                  You&apos;re starting on the 2,000 kcal default. Personalize your calories &amp; macros in 10 seconds.
+                  You&apos;re starting on the 2,000 kcal default. Take 30 seconds for a guided plan tailored to you.
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <Link
-                href="/settings"
-                onClick={() => triggerHaptic(8)}
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8);
+                  openOnboarding();
+                }}
                 className="touch-target px-4 py-2 rounded-full liquid-pill-primary text-xs font-semibold"
               >
                 Set My Targets
-              </Link>
+              </button>
               <button
                 type="button"
                 aria-label="Dismiss target calibration prompt"

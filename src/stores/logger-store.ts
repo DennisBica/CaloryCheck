@@ -50,6 +50,7 @@ export interface LoggerState {
   recipeSeedIngredients: CustomRecipeIngredient[] | null;
   undoToast: UndoToastItem | null;
   isCommandPaletteOpen: boolean;
+  isOnboardingOpen: boolean;
   syncAuthLocked: boolean;
   openSheet: (sheet: LogSheetType, mealSlot?: string) => void;
   closeSheet: () => void;
@@ -65,6 +66,8 @@ export interface LoggerState {
   showUndoToast: (item: Omit<UndoToastItem, 'id'>) => void;
   dismissUndoToast: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
+  openOnboarding: () => void;
+  closeOnboarding: () => void;
   setSyncAuthLocked: (locked: boolean) => void;
 }
 
@@ -108,6 +111,7 @@ export const useLoggerStore = create<LoggerState>((set) => ({
   recipeSeedIngredients: null,
   undoToast: null,
   isCommandPaletteOpen: false,
+  isOnboardingOpen: false,
   syncAuthLocked: false,
   openSheet: (sheet, mealSlot) =>
     set((state) => ({
@@ -150,5 +154,7 @@ export const useLoggerStore = create<LoggerState>((set) => ({
     }),
   dismissUndoToast: () => set({ undoToast: null }),
   setCommandPaletteOpen: (open) => set({ isCommandPaletteOpen: open }),
+  openOnboarding: () => set({ isOnboardingOpen: true }),
+  closeOnboarding: () => set({ isOnboardingOpen: false }),
   setSyncAuthLocked: (locked) => set({ syncAuthLocked: locked }),
 }));
