@@ -5,11 +5,13 @@ const REQUIRED_MARKERS = [
   'installOpfsSAHPoolVfs',
   'addEventListener',
   '/wasm/sqlite3.wasm',
+  '/wasm/fts-ranker.wasm',
 ];
 
 const root = process.cwd();
 const chunksDir = path.join(root, '.next', 'static', 'chunks');
 const prebundledWorkerPath = path.join(root, 'public', 'wasm', 'catalog-worker.js');
+const ftsRankerWasmPath = path.join(root, 'public', 'wasm', 'fts-ranker.wasm');
 
 function collectTurbopackWorkerChunks() {
   if (!fs.existsSync(chunksDir)) {
@@ -87,8 +89,15 @@ function main() {
     process.exit(1);
   }
 
+  if (!fs.existsSync(ftsRankerWasmPath) || fs.statSync(ftsRankerWasmPath).size === 0) {
+    console.error(
+      '[verify-catalog-worker-build] FAIL: Missing or empty Rust-WASM ranker binary at public/wasm/fts-ranker.wasm.'
+    );
+    process.exit(1);
+  }
+
   console.log(
-    `[verify-catalog-worker-build] PASS: Verified ${inspectedFiles.length} worker file(s) (${totalBytes} bytes) containing ${REQUIRED_MARKERS.join(', ')}`
+    `[verify-catalog-worker-build] PASS: Verified ${inspectedFiles.length} worker file(s) (${totalBytes} bytes) containing ${REQUIRED_MARKERS.join(', ')} + fts-ranker.wasm (${fs.statSync(ftsRankerWasmPath).size} bytes)`
   );
   console.log(
     `  Files: ${inspectedFiles.map((f) => path.relative(root, f)).join(', ')}`

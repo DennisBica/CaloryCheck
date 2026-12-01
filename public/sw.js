@@ -1,5 +1,5 @@
 // openCalory Vanilla PWA Service Worker (Zero-dependency, Next.js 16 Turbopack compatible)
-const CACHE_NAME = 'opencalory-v5';
+const CACHE_NAME = 'opencalory-v6';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -12,6 +12,7 @@ const PRECACHE_ASSETS = [
   '/icons/icon-512.png',
   '/data/catalog-manifest.json',
   '/wasm/sqlite3.wasm',
+  '/wasm/fts-ranker.wasm',
   '/wasm/catalog-worker.js',
 ];
 

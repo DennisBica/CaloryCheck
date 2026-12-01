@@ -35,6 +35,7 @@ const nextConfig: NextConfig = {
     "/api/foods/search": [
       "./public/data/food-catalog.db.gz",
       "./public/data/catalog-manifest.json",
+      "./public/wasm/fts-ranker.wasm",
     ],
     "/api/foods/barcode/**": [
       "./public/data/food-catalog.db.gz",
