@@ -1058,6 +1058,143 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
     expect(completionCall?.[1].upstreamStatus).toBe(200);
     expect(completionCall?.[1].attempt).toContain('gpt-4o-mini');
   });
+
+  it('enforces overall streaming hard cap (55s) across retries instead of resetting per attempt', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'gpt-4o';
+
+      const mockFetch = vi.fn().mockImplementation(
+        (_url: unknown, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            const sig = init?.signal;
+            if (sig?.aborted) {
+              reject(sig.reason ?? new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            sig?.addEventListener(
+              'abort',
+              () => reject(sig.reason ?? new DOMException('Aborted', 'AbortError')),
+              { once: true }
+            );
+          })
+      );
+      vi.stubGlobal('fetch', mockFetch);
+
+      const startedAt = Date.now();
+      let caughtError: unknown = null;
+      const promise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'hanging stream' }],
+        {
+          stream: true,
+          initialTimeoutMs: 25_000,
+          stallTimeoutMs: 20_000,
+        }
+      ).catch((err) => {
+        caughtError = err;
+      });
+
+      // Advance exactly to the 55s hard cap ceiling; without a shared budget across retries,
+      // 3 x 25s + backoff (~76s) would still be hanging at 55s.
+      await vi.advanceTimersByTimeAsync(55_000);
+      await promise;
+
+      expect(caughtError).toBeInstanceOf(AiServiceError);
+      expect((caughtError as AiServiceError).status).toBe(504);
+      expect(Date.now() - startedAt).toBeLessThanOrEqual(55_000);
+
+      // Also verify a slow HTTP 400 response that consumes the 55s budget fails immediately
+      // with 504 instead of resetting the ceiling for a 400-fallback retry.
+      clearAiRuntimeCaches();
+      let slow400Calls = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async () => {
+          slow400Calls++;
+          await new Promise((resolve) => setTimeout(resolve, 55_000));
+          return new Response('Unknown field: response_format', { status: 400 });
+        })
+      );
+
+      let fallbackBudgetError: unknown = null;
+      const fallbackPromise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'slow 400' }],
+        { stream: true, initialTimeoutMs: 60_000 }
+      ).catch((err) => {
+        fallbackBudgetError = err;
+      });
+
+      await vi.advanceTimersByTimeAsync(55_000);
+      await fallbackPromise;
+
+      expect(slow400Calls).toBe(1);
+      expect(fallbackBudgetError).toBeInstanceOf(AiServiceError);
+      expect((fallbackBudgetError as AiServiceError).status).toBe(504);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not false-match "upstream" or "octet-stream" as stream rejection in HTTP 400 fallback', async () => {
+    process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_API_KEY = 'sk-test';
+    process.env.AI_MODEL = 'gpt-4o';
+
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const encoder = new TextEncoder();
+
+    const mockFetch = vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      sentBodies.push(body);
+      if (body.response_format) {
+        return new Response(
+          'Upstream provider rejected response_format for octet-stream payload',
+          { status: 400 }
+        );
+      }
+      const sse = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"{\\"items\\":[{\\"name\\":\\"Tuna\\"}]}"}}]}\n\n')
+          );
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(sse, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const phases: AiProgressPhase[] = [];
+    const res1 = await callVisionChatCompletionWithMeta(
+      [{ role: 'user', content: 'meal 1' }],
+      { stream: true, onPhase: (p) => phases.push(p) }
+    );
+
+    expect(res1.content).toContain('Tuna');
+    expect(sentBodies).toHaveLength(2);
+    expect(sentBodies[0].stream).toBe(true);
+    expect(sentBodies[0].response_format).toEqual({ type: 'json_object' });
+    // Retry must drop response_format while PRESERVING stream: true
+    expect(sentBodies[1].stream).toBe(true);
+    expect(sentBodies[1].response_format).toBeUndefined();
+    expect(phases).not.toContain('buffered_response');
+
+    // Subsequent call must still use stream: true (not falsely memoized as unsupported)
+    const res2 = await callVisionChatCompletionWithMeta(
+      [{ role: 'user', content: 'meal 2' }],
+      { stream: true }
+    );
+    expect(res2.content).toContain('Tuna');
+    expect(sentBodies).toHaveLength(3);
+    expect(sentBodies[2].stream).toBe(true);
+    expect(sentBodies[2].response_format).toBeUndefined();
+  });
 });
 
 describe('Task 9: Route Handlers', () => {

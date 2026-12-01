@@ -71,12 +71,15 @@ export async function consumeProgressStream<T>(
       : '';
 
   if (contentType.includes('application/json') || !response.body) {
+    const rawText = await response.text().catch(() => '');
     let jsonBody: unknown;
     try {
-      jsonBody = await response.json();
+      jsonBody = rawText ? JSON.parse(rawText) : null;
     } catch {
-      const text = await response.text().catch(() => response.statusText);
-      throw createStatusError(text || response.statusText || 'AI request failed', response.status || 502);
+      throw createStatusError(
+        rawText.trim() || response.statusText || 'AI request failed',
+        response.status || 502
+      );
     }
 
     if (!response.ok) {
@@ -87,8 +90,12 @@ export async function consumeProgressStream<T>(
         typeof (jsonBody as { error?: unknown }).error === 'string' &&
         (jsonBody as { error: string }).error.trim()
           ? (jsonBody as { error: string }).error
-          : response.statusText || 'AI request failed';
+          : rawText.trim() || response.statusText || 'AI request failed';
       throw createStatusError(errorMessage, response.status || 500);
+    }
+
+    if (jsonBody === null && rawText.trim().length === 0) {
+      throw createStatusError('AI server returned an empty JSON response', 502);
     }
 
     return jsonBody as T;

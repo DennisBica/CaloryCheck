@@ -200,4 +200,16 @@ describe('Task 6: Progress stream helpers (meal-scan-progress & progress-respons
       status: 400,
     });
   });
+
+  it('preserves plain-text gateway error message without double-reading body when Content-Type is application/json but body is invalid JSON', async () => {
+    const gatewayErr = new Response('504 Gateway Timeout: upstream proxy hung', {
+      status: 504,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    await expect(consumeProgressStream(gatewayErr, {})).rejects.toMatchObject({
+      message: '504 Gateway Timeout: upstream proxy hung',
+      status: 504,
+    });
+  });
 });

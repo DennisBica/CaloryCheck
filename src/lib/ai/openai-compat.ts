@@ -633,12 +633,14 @@ async function executeCandidateCompletion(
   allowTransientRetry: boolean = config.candidates.length === 1
 ): Promise<string> {
   const startedAt = Date.now();
+  const isStreamMode = options?.stream === true;
   const effectiveAllowRetry = !options?.noRetry && allowTransientRetry;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
   const initialTimeoutMs =
     options?.initialTimeoutMs ?? options?.timeoutMs ?? DEFAULT_STREAM_INITIAL_TIMEOUT_MS;
   const stallTimeoutMs = options?.stallTimeoutMs ?? DEFAULT_STREAM_STALL_TIMEOUT_MS;
   const attemptLabel = formatDiagnosticAttempt(candidate, config);
+  const getRemainingStreamBudgetMs = (): number => STREAM_HARD_CAP_MS - (Date.now() - startedAt);
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -673,21 +675,39 @@ async function executeCandidateCompletion(
       payload.stream = true;
     }
 
-    const watchdog = flags.useStream
-      ? createStreamWatchdog({
-          initialTimeoutMs,
-          stallTimeoutMs,
-          hardCapMs: STREAM_HARD_CAP_MS,
+    let watchdog: StreamWatchdog | null = null;
+    let requestSignal: AbortSignal;
+
+    if (isStreamMode) {
+      const remainingHardCapMs = getRemainingStreamBudgetMs();
+      if (remainingHardCapMs <= 0) {
+        throw new AiServiceError('AI streaming request exceeded maximum duration', 504);
+      }
+
+      if (flags.useStream) {
+        watchdog = createStreamWatchdog({
+          initialTimeoutMs: Math.min(initialTimeoutMs, remainingHardCapMs),
+          stallTimeoutMs: Math.min(stallTimeoutMs, remainingHardCapMs),
+          hardCapMs: remainingHardCapMs,
           externalSignal: options?.signal,
-        })
-      : null;
+        });
+        requestSignal = watchdog.signal;
+      } else {
+        requestSignal = buildAbortSignal(
+          Math.min(timeoutMs, remainingHardCapMs),
+          options?.signal
+        );
+      }
+    } else {
+      requestSignal = buildAbortSignal(timeoutMs, options?.signal);
+    }
 
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
-        signal: watchdog ? watchdog.signal : buildAbortSignal(timeoutMs, options?.signal),
+        signal: requestSignal,
       });
       return { response, watchdog };
     } catch (err) {
@@ -712,20 +732,28 @@ async function executeCandidateCompletion(
           attempt < MAX_TRANSIENT_RETRIES &&
           !options?.signal?.aborted
         ) {
-          watchdog?.dispose();
           const fallbackDelayMs = INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt);
           const delayMs = parseRetryAfterMs(
             response.headers,
             fallbackDelayMs,
             MAX_SERVER_RETRY_DELAY_MS
           );
+          if (isStreamMode && getRemainingStreamBudgetMs() <= delayMs) {
+            return result;
+          }
+          watchdog?.dispose();
           attempt += 1;
           await sleepWithSignal(delayMs, options?.signal);
           continue;
         }
         return result;
       } catch (err: unknown) {
+        const isHardCapExceeded =
+          err instanceof AiServiceError &&
+          err.status === 504 &&
+          err.message.includes('maximum duration');
         if (
+          !isHardCapExceeded &&
           effectiveAllowRetry &&
           attempt < MAX_TRANSIENT_RETRIES &&
           isRetryableFetchError(err, options?.signal)
@@ -734,6 +762,9 @@ async function executeCandidateCompletion(
             MAX_SERVER_RETRY_DELAY_MS,
             INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt)
           );
+          if (isStreamMode && getRemainingStreamBudgetMs() <= delayMs) {
+            throw err;
+          }
           attempt += 1;
           await sleepWithSignal(delayMs, options?.signal);
           continue;
@@ -773,23 +804,27 @@ async function executeCandidateCompletion(
 
       while (!res.ok && res.status === 400) {
         let dropFlag: OptionalFlagName | null = null;
-        if (currentFlags.useStream && !triedDrops.has('stream') && /stream/i.test(last400Text)) {
-          dropFlag = 'stream';
-          explicitlyRejected.add('stream');
-        } else if (
+        if (
           currentFlags.useReasoningEffort &&
           !triedDrops.has('reasoning_effort') &&
-          /reasoning/i.test(last400Text)
+          /(?<![\w-])reasoning(?:_effort)?(?![\w-])/i.test(last400Text)
         ) {
           dropFlag = 'reasoning_effort';
           explicitlyRejected.add('reasoning_effort');
         } else if (
           currentFlags.useJsonFormat &&
           !triedDrops.has('response_format') &&
-          /response_format|json_object/i.test(last400Text)
+          /(?<![\w-])(?:response_format|json_object)(?![\w-])/i.test(last400Text)
         ) {
           dropFlag = 'response_format';
           explicitlyRejected.add('response_format');
+        } else if (
+          currentFlags.useStream &&
+          !triedDrops.has('stream') &&
+          /(?<![\w-])stream(?:ing)?(?![\w-])/i.test(last400Text)
+        ) {
+          dropFlag = 'stream';
+          explicitlyRejected.add('stream');
         } else if (currentFlags.useReasoningEffort && !triedDrops.has('reasoning_effort')) {
           dropFlag = 'reasoning_effort';
         } else if (currentFlags.useStream && !triedDrops.has('stream')) {
