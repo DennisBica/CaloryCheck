@@ -20,6 +20,7 @@ import {
 import { useLoggerStore, getTodayIsoDate, AiDraftItem } from '@/stores/logger-store';
 import { db, generateId } from '@/lib/db/opencalory-db';
 import { scaleNutrition } from '@/lib/nutrition/scaling';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
 import { RDA_MICRONUTRIENT_METADATA } from '@/lib/nutrition/daily-summary';
 import { compressImageToJpeg } from '@/lib/media/image-compress';
 import { loadStaples } from '@/lib/foods/staples-search';
@@ -968,7 +969,7 @@ export function AiMealScannerSheet({
         return {
           id: generateId(),
           date: effectiveDate,
-          mealSlot: effectiveMealSlot,
+          mealSlot: resolveNewMealSlot(effectiveMealSlot),
           foodId: item.verifiedFoodId || item.id,
           name: item.name,
           source: validSource,

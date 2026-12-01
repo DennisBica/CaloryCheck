@@ -16,6 +16,7 @@ import {
   getServingOptionsForFood,
   scaleFoodByOption,
 } from '@/lib/nutrition/scaling';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
 import { SyncUnlockCard } from '@/components/auth/sync-unlock-modal';
 import { useLoggerStore, getTodayIsoDate } from '@/stores/logger-store';
 import { triggerHaptic } from '@/lib/motion';
@@ -693,7 +694,7 @@ export function CustomFoodModal({
           const logEntry: FoodLogEntry = {
             id: generateId(),
             date: effectiveDate,
-            mealSlot: effectiveMealSlot,
+            mealSlot: resolveNewMealSlot(effectiveMealSlot),
             foodId: foodItem.id,
             name: foodItem.name,
             source: foodItem.source,

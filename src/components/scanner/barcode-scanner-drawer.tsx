@@ -18,6 +18,7 @@ import {
   getServingOptionsForFood,
   scaleFoodByOption,
 } from '@/lib/nutrition/scaling';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
 import {
   lookupBarcodeWaterfall,
   BarcodeLookupResult,
@@ -236,7 +237,7 @@ function BarcodeScannerContent({
       const entry: FoodLogEntry = {
         id: generateId(),
         date: effectiveDate,
-        mealSlot: effectiveMealSlot,
+        mealSlot: resolveNewMealSlot(effectiveMealSlot),
         foodId: item.id,
         name: item.name,
         source: item.source,

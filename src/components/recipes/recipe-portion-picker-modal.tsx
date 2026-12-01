@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { X, Utensils, Check, Scale } from 'lucide-react';
 import { db } from '@/lib/db/opencalory-db';
 import { logCustomRecipe } from '@/lib/recipes/recipe-builder';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
 import { scaleNutrition } from '@/lib/nutrition/scaling';
 import { useLoggerStore } from '@/stores/logger-store';
 import { triggerHaptic } from '@/lib/motion';
@@ -168,14 +169,14 @@ export function RecipePortionPickerModal({
         mode === 'servings'
           ? {
               date,
-              mealSlot: activeMealSlot || 'log',
+              mealSlot: resolveNewMealSlot(activeMealSlot),
               servings: safeAmount,
               unit: safeAmount === 1 ? 'serving' : 'servings',
               note,
             }
           : {
               date,
-              mealSlot: activeMealSlot || 'log',
+              mealSlot: resolveNewMealSlot(activeMealSlot),
               grams: safeAmount,
               unit: 'g',
               note,

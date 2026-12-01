@@ -15,6 +15,7 @@ import {
   getServingOptionsForFood,
   scaleFoodByOption,
 } from '@/lib/nutrition/scaling';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
 import {
   SPRING_PILL,
   isTestEnvironment,
@@ -233,7 +234,7 @@ export default function RecipesPage() {
       const entry: FoodLogEntry = {
         id: generateId(),
         date: activeDate,
-        mealSlot: activeMealSlot || 'log',
+        mealSlot: resolveNewMealSlot(activeMealSlot),
         foodId: food.id,
         name: food.name,
         source: food.source,

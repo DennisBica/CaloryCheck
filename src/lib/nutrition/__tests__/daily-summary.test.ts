@@ -653,11 +653,16 @@ describe('aggregateDailySummary & Adherence-Neutral Analytics', () => {
         expect(within(loggedSection).getByText('Oatmeal Bowl')).toBeInTheDocument();
       });
 
-      // Flat list with no meal-slot group distinctions
+      // Flat timeline list by default: no meal-slot group headings, compact meal pills on entries
       expect(within(loggedSection).getByText('2 items')).toBeInTheDocument();
-      expect(within(loggedSection).queryByText('Breakfast')).not.toBeInTheDocument();
+      expect(within(loggedSection).getByTestId('diary-timeline-list')).toBeInTheDocument();
+      expect(within(loggedSection).queryByTestId('diary-meals-view')).not.toBeInTheDocument();
+      expect(
+        within(loggedSection).queryByRole('heading', { name: /breakfast|lunch|dinner|snacks?/i })
+      ).not.toBeInTheDocument();
+      expect(within(loggedSection).getByText('Breakfast')).toBeInTheDocument();
+      expect(within(loggedSection).getByText('Dinner')).toBeInTheDocument();
       expect(within(loggedSection).queryByText('Lunch')).not.toBeInTheDocument();
-      expect(within(loggedSection).queryByText('Dinner')).not.toBeInTheDocument();
       expect(within(loggedSection).queryByText('Snacks')).not.toBeInTheDocument();
 
       // Delete one item directly from the flat list

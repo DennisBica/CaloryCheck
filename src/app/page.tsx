@@ -20,6 +20,12 @@ import { MicronutrientPanel } from '@/components/dashboard/micronutrient-panel';
 import { AppShell } from '@/components/shell/app-shell';
 import { SettingsHeaderLink } from '@/components/shell/settings-header-link';
 import { DatePickerPopover } from '@/components/log/date-picker-popover';
+import {
+  DiaryEntriesView,
+  DiaryViewToggle,
+  MealCategoryPill,
+  useDiaryViewMode,
+} from '@/components/log/diary-entries-view';
 import { FoodRowSkeleton } from '@/components/ui/skeleton';
 import {
   PageStagger,
@@ -134,6 +140,7 @@ export default function HomePage() {
   const showUndoToast = useLoggerStore((s) => s.showUndoToast);
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [diaryViewMode, setDiaryViewMode] = useDiaryViewMode();
   const headerTouchStartX = useRef<number | null>(null);
 
   const windowStartDate = useMemo(() => offsetIsoDate(activeDate, -29), [activeDate]);
@@ -654,7 +661,7 @@ export default function HomePage() {
 
               {/* Logged Entries Section */}
               <section aria-labelledby="logged-entries-heading" className="space-y-3">
-              <div className="flex items-center justify-between gap-2 px-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                 <div className="flex items-baseline gap-2">
                   <h2
                     id="logged-entries-heading"
@@ -669,7 +676,8 @@ export default function HomePage() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 sm:gap-2.5">
+                  <DiaryViewToggle value={diaryViewMode} onChange={setDiaryViewMode} />
                   <button
                     type="button"
                     onClick={() => openSheet('search')}
@@ -690,10 +698,13 @@ export default function HomePage() {
 
               {isLoadingLogs ? (
                 <FoodRowSkeleton count={3} />
-              ) : sortedLogs.length > 0 ? (
-                <ul className="rounded-2xl bg-card border border-border/50 overflow-hidden divide-y divide-border/60">
-                  <AnimatePresence initial={false}>
-                  {sortedLogs.map((log, idx) => {
+              ) : (
+                <DiaryEntriesView
+                  entries={sortedLogs}
+                  viewMode={diaryViewMode}
+                  onViewModeChange={setDiaryViewMode}
+                  onAddForMeal={(mealId) => openSheet('search', mealId)}
+                  renderEntry={(log, idx, { showMealPill }) => {
                     const entryTime = formatEntryTime(log.createdAt);
                     const isExpanded = expandedEntryId === log.id;
                     const micros = log.nutritionSnapshot?.micros;
@@ -740,9 +751,12 @@ export default function HomePage() {
                                 aria-hidden="true"
                               />
                             </div>
-                            <div className="text-xs text-muted-foreground tabular-nums mt-0.5 truncate">
-                              {formatEntryAmount(log.amount)} {log.unit}
-                              {entryTime ? ` · ${entryTime}` : ''}
+                            <div className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums mt-0.5 min-w-0">
+                              <span className="truncate">
+                                {formatEntryAmount(log.amount)} {log.unit}
+                                {entryTime ? ` · ${entryTime}` : ''}
+                              </span>
+                              {showMealPill && <MealCategoryPill slot={log.mealSlot} />}
                             </div>
                           </button>
 
@@ -857,51 +871,51 @@ export default function HomePage() {
                         </div>
                       </motion.li>
                     );
-                  })}
-                  </AnimatePresence>
-                </ul>
-              ) : (
-                <div className="rounded-2xl bg-card border border-border/50 p-6 sm:p-8 text-center">
-                  <svg
-                    viewBox="0 0 64 64"
-                    className="w-12 h-12 mx-auto mb-3 text-muted-foreground/75"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      cx="32"
-                      cy="34"
-                      r="20"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeDasharray="84 126"
-                      strokeLinecap="round"
-                      transform="rotate(150 32 34)"
-                    />
-                    <circle
-                      cx="32"
-                      cy="34"
-                      r="11"
-                      fill="none"
-                      stroke="var(--macro-calories)"
-                      strokeWidth="2"
-                      strokeOpacity="0.65"
-                    />
-                    <circle cx="32" cy="34" r="2.5" fill="var(--macro-calories)" />
-                  </svg>
-                  <p className="text-sm font-semibold text-foreground">No entries logged yet</p>
-                  <p className="text-xs text-muted-foreground mt-1 max-w-[34ch] mx-auto">
-                    Search offline staples, scan a barcode, or snap a meal photo to log your day.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => openSheet('search')}
-                    className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-full liquid-pill-primary text-xs font-semibold"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Log Food</span>
-                  </button>
-                </div>
+                  }}
+                  emptyState={
+                    <div className="rounded-2xl bg-card border border-border/50 p-6 sm:p-8 text-center">
+                      <svg
+                        viewBox="0 0 64 64"
+                        className="w-12 h-12 mx-auto mb-3 text-muted-foreground/75"
+                        aria-hidden="true"
+                      >
+                        <circle
+                          cx="32"
+                          cy="34"
+                          r="20"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeDasharray="84 126"
+                          strokeLinecap="round"
+                          transform="rotate(150 32 34)"
+                        />
+                        <circle
+                          cx="32"
+                          cy="34"
+                          r="11"
+                          fill="none"
+                          stroke="var(--macro-calories)"
+                          strokeWidth="2"
+                          strokeOpacity="0.65"
+                        />
+                        <circle cx="32" cy="34" r="2.5" fill="var(--macro-calories)" />
+                      </svg>
+                      <p className="text-sm font-semibold text-foreground">No entries logged yet</p>
+                      <p className="text-xs text-muted-foreground mt-1 max-w-[34ch] mx-auto">
+                        Search offline staples, scan a barcode, or snap a meal photo to log your day.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => openSheet('search')}
+                        className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-full liquid-pill-primary text-xs font-semibold"
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Log Food</span>
+                      </button>
+                    </div>
+                  }
+                />
               )}
               </section>
             </div>

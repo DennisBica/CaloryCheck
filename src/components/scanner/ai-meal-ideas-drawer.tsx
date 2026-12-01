@@ -15,6 +15,7 @@ import { db, generateId } from '@/lib/db/opencalory-db';
 import { useLoggerStore, formatHumanDate, type AiDraftItem } from '@/stores/logger-store';
 import { DEFAULT_RDA_MICROS, resolveGoalsForDate } from '@/lib/nutrition/goals';
 import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
 import { scaleNutrition } from '@/lib/nutrition/scaling';
 import { SyncUnlockCard } from '@/components/auth/sync-unlock-modal';
 import { triggerHaptic } from '@/lib/motion';
@@ -300,7 +301,7 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
       contextPrompt: idea.title,
       items: mappedDraftItems,
     });
-    store.openSheet('ai-scan');
+    store.openSheet('ai-scan', resolveNewMealSlot(store.activeMealSlot));
   };
 
   const { calories, protein, carbs, fat, fiber } = dailySummary;

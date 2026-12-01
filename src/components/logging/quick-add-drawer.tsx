@@ -5,6 +5,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import { X, RefreshCw, Zap, AlertCircle, RotateCcw } from 'lucide-react';
 import { db, generateId } from '@/lib/db/opencalory-db';
 import { computeMacroCalories } from '@/lib/nutrition/scaling';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
+import { MealCategorySelect } from '@/components/log/diary-entries-view';
 import { useLoggerStore, formatHumanDate } from '@/stores/logger-store';
 import {
   EASE_EXPRESSIVE,
@@ -58,7 +60,9 @@ function QuickAddContent({ date, mealSlot, onClose }: QuickAddContentProps) {
   const storeMealSlot = useLoggerStore((s) => s.activeMealSlot);
 
   const effectiveDate = date ?? storeDate;
-  const effectiveMealSlot = mealSlot ?? storeMealSlot;
+  const [selectedMealSlot, setSelectedMealSlot] = useState<string>(
+    () => mealSlot ?? storeMealSlot ?? 'log'
+  );
 
   const [initialDraft] = useState<Partial<QuickAddDraft>>(readQuickAddDraft);
   const [name, setName] = useState(initialDraft.name ?? 'Quick Add');
@@ -123,6 +127,7 @@ function QuickAddContent({ date, mealSlot, onClose }: QuickAddContentProps) {
     setFiber('');
     setCalories('0');
     setIsCalorieOverridden(false);
+    setSelectedMealSlot(mealSlot ?? storeMealSlot ?? 'log');
     setTouched({});
     try {
       window.localStorage.removeItem(QUICK_ADD_DRAFT_KEY);
@@ -207,7 +212,7 @@ function QuickAddContent({ date, mealSlot, onClose }: QuickAddContentProps) {
       const entry: FoodLogEntry = {
         id: generateId(),
         date: effectiveDate,
-        mealSlot: effectiveMealSlot,
+        mealSlot: resolveNewMealSlot(selectedMealSlot),
         foodId: `quick-add-${generateId()}`,
         name: name.trim() || 'Quick Add',
         source: 'quick_add',
@@ -448,6 +453,14 @@ function QuickAddContent({ date, mealSlot, onClose }: QuickAddContentProps) {
               </p>
             )}
           </div>
+
+          {/* Meal Category */}
+          <MealCategorySelect
+            id="quick-add-meal-slot"
+            value={selectedMealSlot}
+            onChange={setSelectedMealSlot}
+            auto
+          />
 
           {/* Error Message with Validation Shake */}
           {errorMessage && (

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, generateId } from '@/lib/db/opencalory-db';
 import { useLoggerStore } from '@/stores/logger-store';
@@ -13,6 +13,12 @@ import {
 import { DEFAULT_RDA_MICROS, resolveGoalsForDate } from '@/lib/nutrition/goals';
 import { FoodRowSkeleton } from '@/components/ui/skeleton';
 import { CopyFromDateDrawer } from './copy-from-date-drawer';
+import {
+  DiaryEntriesView,
+  DiaryViewToggle,
+  MealCategoryPill,
+  useDiaryViewMode,
+} from './diary-entries-view';
 import { RecipeBuilderModal } from '@/components/recipes/recipe-builder-modal';
 import {
   SPRING_EXPRESSIVE,
@@ -89,6 +95,7 @@ export function MealSlotsView() {
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
   const [isCopyDrawerOpen, setIsCopyDrawerOpen] = useState(false);
+  const [diaryViewMode, setDiaryViewMode] = useDiaryViewMode();
   const [selectionState, setSelectionState] = useState<{
     date: string;
     active: boolean;
@@ -484,6 +491,7 @@ export function MealSlotsView() {
                 {copyFeedback}
               </span>
             )}
+            <DiaryViewToggle value={diaryViewMode} onChange={setDiaryViewMode} />
             {isSelectMode && sortedLogs.length > 0 && (
               <button
                 type="button"
@@ -519,7 +527,7 @@ export function MealSlotsView() {
                 )}
               </button>
             )}
-            {!isSelectMode && sortedLogs.length > 0 && (
+            {!isSelectMode && (sortedLogs.length > 0 || diaryViewMode === 'meals') && (
               <button
                 type="button"
                 onClick={() => {
@@ -533,7 +541,7 @@ export function MealSlotsView() {
                 <span>Copy From Date</span>
               </button>
             )}
-            {!isSelectMode && sortedLogs.length > 0 && yesterdayEntries.length > 0 && (
+            {!isSelectMode && (sortedLogs.length > 0 || diaryViewMode === 'meals') && yesterdayEntries.length > 0 && (
               <button
                 type="button"
                 onClick={handleCopyYesterday}
@@ -547,7 +555,7 @@ export function MealSlotsView() {
                 </span>
               </button>
             )}
-            {!isSelectMode && sortedLogs.length > 0 && (
+            {!isSelectMode && (sortedLogs.length > 0 || diaryViewMode === 'meals') && (
               <button
                 type="button"
                 onClick={() => openSheet('search')}
@@ -563,10 +571,14 @@ export function MealSlotsView() {
 
         {isLoadingLogs ? (
           <FoodRowSkeleton count={3} />
-        ) : sortedLogs.length > 0 ? (
-          <ul className="rounded-2xl bg-card border border-border/50 overflow-hidden divide-y divide-border/60">
-            <AnimatePresence initial={false}>
-            {sortedLogs.map((entry, idx) => {
+        ) : (
+          <DiaryEntriesView
+            entries={sortedLogs}
+            viewMode={diaryViewMode}
+            onViewModeChange={setDiaryViewMode}
+            onAddForMeal={(mealId) => openSheet('search', mealId)}
+            isSelectMode={isSelectMode}
+            renderEntry={(entry, idx, { showMealPill }) => {
               const entryTime = formatEntryTime(entry.createdAt);
               const isSelected = isSelectMode && selectedIdSet.has(entry.id);
               const isExpanded = !isSelectMode && expandedEntryId === entry.id;
@@ -646,9 +658,12 @@ export function MealSlotsView() {
                           />
                         )}
                       </div>
-                      <div className="text-xs text-muted-foreground tabular-nums mt-0.5 truncate">
-                        {formatEntryAmount(entry.amount)} {entry.unit}
-                        {entryTime ? ` · ${entryTime}` : ''}
+                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums mt-0.5 min-w-0">
+                        <span className="truncate">
+                          {formatEntryAmount(entry.amount)} {entry.unit}
+                          {entryTime ? ` · ${entryTime}` : ''}
+                        </span>
+                        {showMealPill && <MealCategoryPill slot={entry.mealSlot} />}
                       </div>
                     </button>
 
@@ -765,75 +780,75 @@ export function MealSlotsView() {
                   </div>
                 </motion.li>
               );
-            })}
-            </AnimatePresence>
-          </ul>
-        ) : (
-          <div className="rounded-2xl bg-card border border-border/50 p-6 sm:p-8 text-center">
-            <svg
-              viewBox="0 0 64 64"
-              className="w-12 h-12 mx-auto mb-3 text-muted-foreground/75"
-              aria-hidden="true"
-            >
-              <circle
-                cx="32"
-                cy="34"
-                r="20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeDasharray="84 126"
-                strokeLinecap="round"
-                transform="rotate(150 32 34)"
-              />
-              <circle
-                cx="32"
-                cy="34"
-                r="11"
-                fill="none"
-                stroke="var(--macro-calories)"
-                strokeWidth="2"
-                strokeOpacity="0.65"
-              />
-              <circle cx="32" cy="34" r="2.5" fill="var(--macro-calories)" />
-            </svg>
-            <p className="text-sm font-semibold text-foreground">No entries logged yet</p>
-            <p className="text-xs text-muted-foreground mt-1 max-w-[36ch] mx-auto">
-              Search offline staples, scan a barcode, or copy yesterday&apos;s entries to build your log.
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(6);
-                  setIsCopyDrawerOpen(true);
-                }}
-                className="touch-target tactile-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-sub hover:bg-surface-elevated text-xs font-semibold text-foreground"
-              >
-                <Calendar className="w-3.5 h-3.5 text-[var(--macro-calories)]" aria-hidden="true" />
-                <span>Copy From Date</span>
-              </button>
-              {yesterdayEntries.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleCopyYesterday}
-                  aria-label="Copy Yesterday"
-                  className="touch-target tactile-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-sub hover:bg-surface-elevated text-xs font-semibold text-foreground"
+            }}
+            emptyState={
+              <div className="rounded-2xl bg-card border border-border/50 p-6 sm:p-8 text-center">
+                <svg
+                  viewBox="0 0 64 64"
+                  className="w-12 h-12 mx-auto mb-3 text-muted-foreground/75"
+                  aria-hidden="true"
                 >
-                  <RotateCcw className="w-3.5 h-3.5 text-[var(--macro-calories)]" aria-hidden="true" />
-                  <span>Copy Yesterday ({yesterdayEntries.length})</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => openSheet('search')}
-                className="touch-target tactile-press inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-foreground text-background text-xs font-semibold hover:opacity-90"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Log Food</span>
-              </button>
-            </div>
-          </div>
+                  <circle
+                    cx="32"
+                    cy="34"
+                    r="20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeDasharray="84 126"
+                    strokeLinecap="round"
+                    transform="rotate(150 32 34)"
+                  />
+                  <circle
+                    cx="32"
+                    cy="34"
+                    r="11"
+                    fill="none"
+                    stroke="var(--macro-calories)"
+                    strokeWidth="2"
+                    strokeOpacity="0.65"
+                  />
+                  <circle cx="32" cy="34" r="2.5" fill="var(--macro-calories)" />
+                </svg>
+                <p className="text-sm font-semibold text-foreground">No entries logged yet</p>
+                <p className="text-xs text-muted-foreground mt-1 max-w-[36ch] mx-auto">
+                  Search offline staples, scan a barcode, or copy yesterday&apos;s entries to build your log.
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(6);
+                      setIsCopyDrawerOpen(true);
+                    }}
+                    className="touch-target tactile-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-sub hover:bg-surface-elevated text-xs font-semibold text-foreground"
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-[var(--macro-calories)]" aria-hidden="true" />
+                    <span>Copy From Date</span>
+                  </button>
+                  {yesterdayEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleCopyYesterday}
+                      aria-label="Copy Yesterday"
+                      className="touch-target tactile-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-sub hover:bg-surface-elevated text-xs font-semibold text-foreground"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-[var(--macro-calories)]" aria-hidden="true" />
+                      <span>Copy Yesterday ({yesterdayEntries.length})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openSheet('search')}
+                    className="touch-target tactile-press inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-foreground text-background text-xs font-semibold hover:opacity-90"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Log Food</span>
+                  </button>
+                </div>
+              </div>
+            }
+          />
         )}
 
         {/* Sticky Multi-Select Action Bar */}

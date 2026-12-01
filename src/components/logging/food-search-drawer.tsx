@@ -22,6 +22,8 @@ import {
   getServingOptionsForFood,
   scaleFoodByOption,
 } from '@/lib/nutrition/scaling';
+import { resolveNewMealSlot } from '@/lib/nutrition/meal-category';
+import { MealCategorySelect } from '@/components/log/diary-entries-view';
 import { useLoggerStore } from '@/stores/logger-store';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 import { filterStaples } from '@/lib/foods/staples-search';
@@ -113,7 +115,9 @@ function FoodSearchContent({
   const showUndoToast = useLoggerStore((s) => s.showUndoToast);
 
   const effectiveDate = date ?? storeDate;
-  const effectiveMealSlot = mealSlot ?? storeMealSlot;
+  const [selectedMealSlot, setSelectedMealSlot] = useState<string>(
+    () => mealSlot ?? storeMealSlot ?? 'log'
+  );
 
   const [query, setQuery] = useState(() => searchInitialQuery || '');
   const [activeTab, setActiveTab] = useState<HistoryTab>('recents');
@@ -643,7 +647,7 @@ function FoodSearchContent({
     return {
       id: generateId(),
       date: effectiveDate,
-      mealSlot: effectiveMealSlot,
+      mealSlot: resolveNewMealSlot(selectedMealSlot),
       foodId: selectedRecipe ? `recipe:${selectedRecipe.id}` : selectedFood.id,
       name: selectedRecipe ? selectedRecipe.name : selectedFood.name,
       source: selectedRecipe ? 'recipe' : selectedFood.source,
@@ -722,7 +726,7 @@ function FoodSearchContent({
         const logEntry: FoodLogEntry = {
           id: generateId(),
           date: effectiveDate,
-          mealSlot: effectiveMealSlot,
+          mealSlot: resolveNewMealSlot(selectedMealSlot),
           foodId:
             entry.kind === 'recipe' ? `recipe:${entry.recipe.id}` : entry.food.id,
           name: entry.kind === 'recipe' ? entry.recipe.name : entry.food.name,
@@ -777,7 +781,7 @@ function FoodSearchContent({
         console.error('Failed to quick log food:', err);
       }
     },
-    [effectiveDate, effectiveMealSlot, showUndoToast]
+    [effectiveDate, selectedMealSlot, showUndoToast]
   );
 
   const handleTogglePin = useCallback(
@@ -1030,14 +1034,22 @@ function FoodSearchContent({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close food search"
-            className="touch-target tactile-press p-1.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-surface-sub"
-          >
-            <X className="w-5 h-5" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <MealCategorySelect
+              value={selectedMealSlot}
+              onChange={setSelectedMealSlot}
+              auto
+              compact
+            />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close food search"
+              className="touch-target tactile-press p-1.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-surface-sub"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {/* Portion Selector View */}
