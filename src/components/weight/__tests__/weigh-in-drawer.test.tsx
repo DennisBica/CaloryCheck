@@ -156,7 +156,7 @@ describe('WeighInDrawer & AppleHealthShortcutCard', () => {
     });
   });
 
-  it('renders AppleHealthShortcutCard with Awaiting Shortcut Setup before first call, then Connected after shortcut syncs', async () => {
+  it('renders AppleHealthShortcutCard with browser-detected timezone, Export & Import guides, and Connected status after sync', async () => {
     await db.weightLogs.put({
       id: 'w_200',
       date: '2026-11-20',
@@ -166,6 +166,16 @@ describe('WeighInDrawer & AppleHealthShortcutCard', () => {
       createdAt: 2000,
       updatedAt: 2000,
     });
+
+    const originalResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const resolvedOptionsSpy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return {
+          ...originalResolvedOptions.call(this),
+          timeZone: 'America/New_York',
+        };
+      });
 
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -196,30 +206,46 @@ describe('WeighInDrawer & AppleHealthShortcutCard', () => {
         )
       );
 
-    render(<AppleHealthShortcutCard />);
+    try {
+      render(<AppleHealthShortcutCard />);
 
-    await waitFor(() => {
-      expect(screen.getByText(/apple health ios shortcut/i)).toBeInTheDocument();
-      expect(screen.getByText(/^awaiting shortcut setup$/i)).toBeInTheDocument();
-      expect(
-        screen.getAllByText(/\/api\/weight\/latest\?tz=Asia\/Manila/i).length
-      ).toBeGreaterThan(0);
-      expect(screen.getByText(/backfilled/i)).toBeInTheDocument();
-      expect(screen.getAllByText(/168\.65/).length).toBeGreaterThan(0);
-      expect(screen.getByText(/5-step ios personal automation guide/i)).toBeInTheDocument();
-      expect(screen.getAllByText(/opencalory-last-weight-id\.txt/i).length).toBeGreaterThan(0);
-      expect(screen.getByText(/automate daily sync/i)).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(screen.getByText(/apple health ios shortcut/i)).toBeInTheDocument();
+        expect(screen.getByText(/^awaiting shortcut setup$/i)).toBeInTheDocument();
+        expect(
+          screen.getAllByText(/\/api\/weight\/latest\?tz=America\/New_York/i).length
+        ).toBeGreaterThan(0);
+        expect(screen.queryByText(/Asia\/Manila/i)).not.toBeInTheDocument();
+        expect(screen.getByText(/backfilled/i)).toBeInTheDocument();
+        expect(screen.getAllByText(/168\.65/).length).toBeGreaterThan(0);
+        expect(screen.getByText(/5-step ios personal automation guide/i)).toBeInTheDocument();
+        expect(screen.getAllByText(/opencalory-last-weight-id\.txt/i).length).toBeGreaterThan(0);
+        expect(screen.getByText(/automate daily sync/i)).toBeInTheDocument();
+      });
 
-    fireEvent.click(
-      screen.getByRole('button', { name: /refresh shortcut api status/i })
-    );
+      // Switch to Import from Apple Health tab and verify POST /api/weight/import guide
+      const importTab = screen.getByRole('tab', { name: /import/i });
+      fireEvent.click(importTab);
 
-    await waitFor(() => {
-      expect(screen.getByText(/^connected$/i)).toBeInTheDocument();
-      expect(screen.getByText(/last shortcut sync/i)).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(
+          screen.getAllByText(/\/api\/weight\/import/i).length
+        ).toBeGreaterThan(0);
+        expect(screen.getAllByText(/"weight_kg"/i).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/"America\/New_York"/i).length).toBeGreaterThan(0);
+      });
 
-    fetchSpy.mockRestore();
+      fireEvent.click(
+        screen.getByRole('button', { name: /refresh shortcut api status/i })
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/^connected$/i)).toBeInTheDocument();
+        expect(screen.getByText(/last shortcut sync/i)).toBeInTheDocument();
+      });
+    } finally {
+      resolvedOptionsSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
   });
 });

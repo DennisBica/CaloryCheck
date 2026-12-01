@@ -186,11 +186,11 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
     });
   });
 
-  it('defaults to Asia/Manila timezone and respects ?tz= across UTC midnight boundary', async () => {
+  it('defaults to UTC timezone and respects ?tz= across UTC midnight boundary', async () => {
     process.env.SHORTCUT_API_KEY = 'shortcut-secret';
 
     // 2026-11-20T16:30:00.000Z is 2026-11-21 00:30:00 in Asia/Manila (+08:00),
-    // but still 2026-11-20 in UTC.
+    // and still 2026-11-20 in UTC.
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-20T16:30:00.000Z'));
 
@@ -210,23 +210,14 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
       ],
     });
 
-    // Default tz (Asia/Manila -> 2026-11-21): should NOT return 2026-11-20 entry
+    // Default tz (UTC -> 2026-11-20): SHOULD return 2026-11-20 entry
     const defaultTzRes = await GET(
       new Request('http://localhost/api/weight/latest', {
         headers: { Authorization: 'Bearer shortcut-secret' },
       })
     );
     expect(defaultTzRes.status).toBe(200);
-    expect(await defaultTzRes.json()).toEqual(EMPTY_PAYLOAD);
-
-    // Explicit ?tz=UTC (-> 2026-11-20): SHOULD return 2026-11-20 entry
-    const utcTzRes = await GET(
-      new Request('http://localhost/api/weight/latest?tz=UTC', {
-        headers: { Authorization: 'Bearer shortcut-secret' },
-      })
-    );
-    expect(utcTzRes.status).toBe(200);
-    expect(await utcTzRes.json()).toEqual({
+    expect(await defaultTzRes.json()).toEqual({
       id: 'w_nov20',
       date: '2026-11-20',
       weight_kg: 77,
@@ -234,7 +225,16 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
       recorded_at: '2026-11-20T08:00:00.000Z',
     });
 
-    // Now log a 2026-11-21 entry and verify default Asia/Manila returns it
+    // Explicit ?tz=Asia/Manila (-> 2026-11-21): should NOT return 2026-11-20 entry
+    const manilaEmptyRes = await GET(
+      new Request('http://localhost/api/weight/latest?tz=Asia/Manila', {
+        headers: { Authorization: 'Bearer shortcut-secret' },
+      })
+    );
+    expect(manilaEmptyRes.status).toBe(200);
+    expect(await manilaEmptyRes.json()).toEqual(EMPTY_PAYLOAD);
+
+    // Now log a 2026-11-21 entry and verify ?tz=Asia/Manila returns it
     await applyTableMutation({
       table: 'weightLogs',
       op: 'put',

@@ -486,24 +486,50 @@ export async function getAllCentralTables(): Promise<AllCentralTablesResult> {
   };
 }
 
-export async function getLatestWeightLog(
-  date?: string
+export async function getWeightLogById(
+  id: string
 ): Promise<WeightLogEntry | null> {
   await ensureServerSchema();
   const client = getLibsqlClient();
-  const res = date
-    ? await client.execute({
-        sql: 'SELECT data FROM weight_logs WHERE date = ? ORDER BY recorded_at DESC, created_at DESC LIMIT 1',
-        args: [date],
-      })
-    : await client.execute(
-        'SELECT data FROM weight_logs ORDER BY date DESC, recorded_at DESC, created_at DESC LIMIT 1'
-      );
+  const res = await client.execute({
+    sql: 'SELECT data FROM weight_logs WHERE id = ? LIMIT 1',
+    args: [id],
+  });
   const row = res.rows[0] as Record<string, unknown> | undefined;
   if (!row || typeof row.data !== 'string') {
     return null;
   }
   return WeightLogEntrySchema.parse(JSON.parse(row.data));
+}
+
+export async function getLatestWeightLog(
+  date?: string,
+  options?: { excludeSources?: Array<WeightLogEntry['source']> }
+): Promise<WeightLogEntry | null> {
+  await ensureServerSchema();
+  const client = getLibsqlClient();
+  const excludeSet =
+    options?.excludeSources && options.excludeSources.length > 0
+      ? new Set(options.excludeSources)
+      : null;
+  const limitClause = excludeSet ? '' : ' LIMIT 1';
+  const res = date
+    ? await client.execute({
+        sql: `SELECT data FROM weight_logs WHERE date = ? ORDER BY recorded_at DESC, created_at DESC${limitClause}`,
+        args: [date],
+      })
+    : await client.execute(
+        `SELECT data FROM weight_logs ORDER BY date DESC, recorded_at DESC, created_at DESC${limitClause}`
+      );
+  for (const rawRow of res.rows as Array<Record<string, unknown>>) {
+    if (typeof rawRow.data !== 'string') continue;
+    const entry = WeightLogEntrySchema.parse(JSON.parse(rawRow.data));
+    if (excludeSet && excludeSet.has(entry.source)) {
+      continue;
+    }
+    return entry;
+  }
+  return null;
 }
 
 export async function recordShortcutSyncTimestamp(
