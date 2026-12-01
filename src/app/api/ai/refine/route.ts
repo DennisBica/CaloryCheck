@@ -3,11 +3,18 @@ import { getServerAiConfig, callVisionChatCompletion, AiServiceError } from '@/l
 import { parseAiJsonResponse, AiMealScanResponseSchema } from '@/lib/ai/schemas';
 import { enrichMealItemsWithStaples } from '@/lib/foods/staples-search';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 import type { Micronutrients } from '@/types/nutrition';
 
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
+  return runDiagnosedRoute('ai_refine', () => handlePost(request), {
+    signal: request.signal,
+  });
+}
+
+async function handlePost(request: Request) {
   const authError = requireSyncAuth(request);
   if (authError) return authError;
 

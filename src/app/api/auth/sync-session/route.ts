@@ -12,6 +12,7 @@ import {
   hasValidRequestOrigin,
   shouldUseSecureCookie,
 } from '@/lib/auth/request-origin';
+import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +24,12 @@ function invalidOriginResponse() {
 }
 
 export async function GET(request?: Request) {
+  return runDiagnosedRoute('auth_session', () => handleGet(request), {
+    signal: request?.signal,
+  });
+}
+
+async function handleGet(request?: Request) {
   const authRequired = isSyncAuthConfigured();
   const authenticated = isSyncRequestAuthenticated(request);
 
@@ -33,6 +40,12 @@ export async function GET(request?: Request) {
 }
 
 export async function POST(request: Request) {
+  return runDiagnosedRoute('auth_session', () => handlePost(request), {
+    signal: request.signal,
+  });
+}
+
+async function handlePost(request: Request) {
   if (!hasValidRequestOrigin(request)) {
     return invalidOriginResponse();
   }
@@ -90,6 +103,12 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request?: Request) {
+  return runDiagnosedRoute('auth_session', () => handleDelete(request), {
+    signal: request?.signal,
+  });
+}
+
+async function handleDelete(request?: Request) {
   if (!hasValidRequestOrigin(request)) {
     return invalidOriginResponse();
   }

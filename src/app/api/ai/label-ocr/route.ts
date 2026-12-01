@@ -2,10 +2,17 @@ import { NextResponse } from 'next/server';
 import { getServerAiConfig, callVisionChatCompletion, AiServiceError } from '@/lib/ai/openai-compat';
 import { parseAiJsonResponse, AiLabelOcrResponseSchema } from '@/lib/ai/schemas';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
+  return runDiagnosedRoute('ai_label_ocr', () => handlePost(request), {
+    signal: request.signal,
+  });
+}
+
+async function handlePost(request: Request) {
   const authError = requireSyncAuth(request);
   if (authError) return authError;
 

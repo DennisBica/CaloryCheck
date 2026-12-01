@@ -5,6 +5,7 @@ import {
   getLatestWeightLog,
   recordShortcutSyncTimestamp,
 } from '@/lib/db/server-db';
+import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const dynamic = 'force-dynamic';
 
@@ -65,6 +66,12 @@ function verifyShortcutApiKey(candidate: string, secret: string): boolean {
 }
 
 export async function GET(request: Request) {
+  return runDiagnosedRoute('weight_export', () => handleGet(request), {
+    signal: request.signal,
+  });
+}
+
+async function handleGet(request: Request) {
   const configuredSecret = process.env.SHORTCUT_API_KEY?.trim() ?? '';
 
   if (!configuredSecret) {

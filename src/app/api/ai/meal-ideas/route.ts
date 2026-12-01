@@ -11,6 +11,7 @@ import {
 } from '@/lib/ai/schemas';
 import { enrichMealItemsWithStaples } from '@/lib/foods/staples-search';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const maxDuration = 60;
 
@@ -19,6 +20,12 @@ function isFiniteNumber(val: unknown): val is number {
 }
 
 export async function POST(request: Request) {
+  return runDiagnosedRoute('ai_meal_ideas', () => handlePost(request), {
+    signal: request.signal,
+  });
+}
+
+async function handlePost(request: Request) {
   const authError = requireSyncAuth(request);
   if (authError) return authError;
 

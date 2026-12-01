@@ -8,6 +8,7 @@ import {
   type CentralTableName,
 } from '@/lib/db/server-db';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const dynamic = 'force-dynamic';
 
@@ -66,6 +67,12 @@ function formatSyncError(err: unknown): string {
 }
 
 export async function GET(request?: Request) {
+  return runDiagnosedRoute('sync_read', () => handleGet(request), {
+    signal: request?.signal,
+  });
+}
+
+async function handleGet(request?: Request) {
   const authError = requireSyncAuth(request);
   if (authError) return authError;
 
@@ -87,6 +94,12 @@ export async function GET(request?: Request) {
 }
 
 export async function POST(request: Request) {
+  return runDiagnosedRoute('sync_write', () => handlePost(request), {
+    signal: request.signal,
+  });
+}
+
+async function handlePost(request: Request) {
   const authError = requireSyncAuth(request);
   if (authError) return authError;
 

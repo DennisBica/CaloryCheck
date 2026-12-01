@@ -3,58 +3,81 @@ import {
   getServerAiConfig,
   callVisionChatCompletionWithMeta,
   sanitizeError,
+  AiServiceError,
 } from '@/lib/ai/openai-compat';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import {
+  outcomeFromHttpStatus,
+  runDiagnosedRoute,
+  type DiagnosticFailure,
+} from '@/lib/server-diagnostics';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 export async function GET(request?: Request) {
-  const authError = requireSyncAuth(request);
-  if (authError) return authError;
+  let probeFailure: DiagnosticFailure | undefined;
 
-  const config = getServerAiConfig();
+  return runDiagnosedRoute(
+    'ai_health',
+    async () => {
+      const authError = requireSyncAuth(request);
+      if (authError) return authError;
 
-  const headers = NO_STORE_HEADERS;
+      const config = getServerAiConfig();
 
-  if (!config.isConfigured) {
-    return NextResponse.json(
-      {
-        configured: false,
-        model: '',
-        reachable: false,
-      },
-      { status: 200, headers }
-    );
-  }
+      const headers = NO_STORE_HEADERS;
 
-  try {
-    // Perform a lightweight probe (with parallel ping across fallback candidates if configured)
-    const result = await callVisionChatCompletionWithMeta(
-      [{ role: 'user', content: 'Respond with OK' }],
-      { timeoutMs: 45000, responseFormat: false }
-    );
+      if (!config.isConfigured) {
+        return NextResponse.json(
+          {
+            configured: false,
+            model: '',
+            reachable: false,
+          },
+          { status: 200, headers }
+        );
+      }
 
-    return NextResponse.json(
-      {
-        configured: true,
-        model: result.model,
-        reachable: true,
-      },
-      { status: 200, headers }
-    );
-  } catch (err: unknown) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const safeError = sanitizeError(rawMsg, config.apiKeys, config.customHeaders);
+      try {
+        // Perform a lightweight probe (with parallel ping across fallback candidates if configured)
+        const result = await callVisionChatCompletionWithMeta(
+          [{ role: 'user', content: 'Respond with OK' }],
+          { timeoutMs: 45000, responseFormat: false }
+        );
 
-    return NextResponse.json(
-      {
-        configured: true,
-        model: config.model,
-        reachable: false,
-        error: safeError,
-      },
-      { status: 200, headers }
-    );
-  }
+        return NextResponse.json(
+          {
+            configured: true,
+            model: result.model,
+            reachable: true,
+          },
+          { status: 200, headers }
+        );
+      } catch (err: unknown) {
+        const mapped =
+          err instanceof AiServiceError
+            ? outcomeFromHttpStatus(err.status, request?.signal?.aborted)
+            : 'upstream_error';
+        probeFailure = mapped === 'ok' ? 'upstream_error' : mapped;
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeError = sanitizeError(rawMsg, config.apiKeys, config.customHeaders);
+
+        return NextResponse.json(
+          {
+            configured: true,
+            model: config.model,
+            reachable: false,
+            error: safeError,
+          },
+          { status: 200, headers }
+        );
+      }
+    },
+    {
+      signal: request?.signal,
+      classifyOutcome: (res) =>
+        probeFailure ?? outcomeFromHttpStatus(res.status, request?.signal?.aborted),
+    }
+  );
 }

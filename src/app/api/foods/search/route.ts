@@ -2,10 +2,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { deduplicateSearchResults } from '@/lib/foods/dedup';
 import { searchLiveProviders } from '@/lib/foods/live-providers';
 import { searchServerCatalog } from '@/lib/foods/server-catalog';
+import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
+  return runDiagnosedRoute('food_lookup', () => handleGet(request), {
+    signal: request.signal,
+  });
+}
+
+async function handleGet(request: NextRequest): Promise<NextResponse> {
   const { searchParams } = new URL(request.url);
   const q = (searchParams.get('q') ?? searchParams.get('query') ?? '').trim();
 
