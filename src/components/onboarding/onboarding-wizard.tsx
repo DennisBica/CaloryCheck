@@ -121,6 +121,7 @@ export function OnboardingWizard({
     resolveInitialDraft(initialGoals)
   );
   const [direction, setDirection] = useState<1 | -1>(1);
+  const [ageInput, setAgeInput] = useState<string>(() => String(draft.age));
   const [weightInput, setWeightInput] = useState<string>(() =>
     formatWeightForInput(draft.weightKg, draft.unitSystem)
   );
@@ -133,6 +134,14 @@ export function OnboardingWizard({
   const [heightInInput, setHeightInInput] = useState<string>(() =>
     String(cmToFeetInches(draft.heightCm).inches)
   );
+  const [tweakCaloriesInput, setTweakCaloriesInput] = useState<string>(() => {
+    const initialPreview = previewTargetsFromDraft(draft);
+    return String(draft.customCalories ?? initialPreview.dailyCalories);
+  });
+  const [tweakProteinInput, setTweakProteinInput] = useState<string>(() => {
+    const initialPreview = previewTargetsFromDraft(draft);
+    return String(draft.customProteinG ?? initialPreview.proteinG);
+  });
   const [showQuickTweak, setShowQuickTweak] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -148,14 +157,22 @@ export function OnboardingWizard({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       const next = resolveInitialDraft(initialGoals);
+      const nextPreview = previewTargetsFromDraft(next);
       setDraft(next);
       setDirection(1);
       setShowQuickTweak(false);
+      setAgeInput(String(next.age));
       setWeightInput(formatWeightForInput(next.weightKg, next.unitSystem));
       setHeightCmInput(formatCmForInput(next.heightCm));
       const { feet, inches } = cmToFeetInches(next.heightCm);
       setHeightFtInput(String(feet));
       setHeightInInput(String(inches));
+      setTweakCaloriesInput(
+        String(next.customCalories ?? nextPreview.dailyCalories)
+      );
+      setTweakProteinInput(
+        String(next.customProteinG ?? nextPreview.proteinG)
+      );
     }
     wasOpenRef.current = open;
   }, [open, initialGoals]);
@@ -269,6 +286,25 @@ export function OnboardingWizard({
     }));
   };
 
+  const handleAgeChange = (raw: string) => {
+    setAgeInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < 12 || parsed > 120) return;
+    setDraft((prev) => ({
+      ...prev,
+      age: parsed,
+      customCalories: null,
+      customProteinG: null,
+    }));
+  };
+
+  const handleAgeBlur = () => {
+    const parsed = parseInt(ageInput, 10);
+    if (!Number.isFinite(parsed) || parsed < 12 || parsed > 120) {
+      setAgeInput(String(draft.age));
+    }
+  };
+
   const handleWeightChange = (raw: string) => {
     setWeightInput(raw);
     const parsed = parseFloat(raw);
@@ -288,7 +324,7 @@ export function OnboardingWizard({
   const handleHeightCmChange = (raw: string) => {
     setHeightCmInput(raw);
     const parsed = parseFloat(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    if (!Number.isFinite(parsed) || parsed < 90 || parsed > 250) return;
     setDraft((prev) => ({
       ...prev,
       heightCm: Number(parsed.toFixed(1)),
@@ -301,17 +337,90 @@ export function OnboardingWizard({
     setHeightFtInput(rawFt);
     setHeightInInput(rawIn);
     const ft = parseInt(rawFt, 10);
+    if (!Number.isFinite(ft) || ft <= 0) return;
     const inc = parseFloat(rawIn);
-    const safeFt = Number.isFinite(ft) ? Math.max(0, ft) : 0;
     const safeInc = Number.isFinite(inc) ? Math.max(0, inc) : 0;
-    const nextCm = Number(feetInchesToCm(safeFt, safeInc).toFixed(1));
-    if (nextCm > 0) {
+    const nextCm = Number(feetInchesToCm(ft, safeInc).toFixed(1));
+    if (nextCm >= 90 && nextCm <= 250) {
       setDraft((prev) => ({
         ...prev,
         heightCm: nextCm,
         customCalories: null,
         customProteinG: null,
       }));
+    }
+  };
+
+  const handleImperialHeightBlur = () => {
+    const ft = parseInt(heightFtInput, 10);
+    const inc = parseFloat(heightInInput);
+    const safeInc = Number.isFinite(inc) ? Math.max(0, inc) : 0;
+    const candidateCm =
+      Number.isFinite(ft) && ft > 0 ? feetInchesToCm(ft, safeInc) : 0;
+    if (candidateCm < 90 || candidateCm > 250) {
+      const normalized = cmToFeetInches(draft.heightCm);
+      setHeightFtInput(String(normalized.feet));
+      setHeightInInput(String(normalized.inches));
+      return;
+    }
+    if (safeInc >= 12) {
+      const normalized = cmToFeetInches(candidateCm);
+      setHeightFtInput(String(normalized.feet));
+      setHeightInInput(String(normalized.inches));
+    }
+  };
+
+  const handleTweakCaloriesChange = (raw: string) => {
+    setTweakCaloriesInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < 500 || parsed > 10000) return;
+    setDraft((prev) => ({
+      ...prev,
+      customCalories: parsed,
+    }));
+  };
+
+  const handleTweakCaloriesBlur = () => {
+    const trimmed = tweakCaloriesInput.trim();
+    if (trimmed === '') {
+      const nextDraft = { ...draft, customCalories: null };
+      const nextPreview = previewTargetsFromDraft(nextDraft);
+      setDraft(nextDraft);
+      setTweakCaloriesInput(String(nextPreview.dailyCalories));
+      return;
+    }
+    const parsed = parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed) || parsed < 500 || parsed > 10000) {
+      setTweakCaloriesInput(
+        String(draft.customCalories ?? previewTargets.dailyCalories)
+      );
+    }
+  };
+
+  const handleTweakProteinChange = (raw: string) => {
+    setTweakProteinInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < 20 || parsed > 500) return;
+    setDraft((prev) => ({
+      ...prev,
+      customProteinG: parsed,
+    }));
+  };
+
+  const handleTweakProteinBlur = () => {
+    const trimmed = tweakProteinInput.trim();
+    if (trimmed === '') {
+      const nextDraft = { ...draft, customProteinG: null };
+      const nextPreview = previewTargetsFromDraft(nextDraft);
+      setDraft(nextDraft);
+      setTweakProteinInput(String(nextPreview.proteinG));
+      return;
+    }
+    const parsed = parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed) || parsed < 20 || parsed > 500) {
+      setTweakProteinInput(
+        String(draft.customProteinG ?? previewTargets.proteinG)
+      );
     }
   };
 
@@ -890,18 +999,9 @@ export function OnboardingWizard({
                         inputMode="numeric"
                         min={12}
                         max={120}
-                        value={draft.age || ''}
-                        onChange={(e) => {
-                          const parsed = parseInt(e.target.value, 10);
-                          if (Number.isFinite(parsed) && parsed > 0) {
-                            setDraft((prev) => ({
-                              ...prev,
-                              age: parsed,
-                              customCalories: null,
-                              customProteinG: null,
-                            }));
-                          }
-                        }}
+                        value={ageInput}
+                        onChange={(e) => handleAgeChange(e.target.value)}
+                        onBlur={handleAgeBlur}
                         className="w-full h-10 px-3.5 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                       />
                     </div>
@@ -928,6 +1028,7 @@ export function OnboardingWizard({
                                 heightInInput
                               )
                             }
+                            onBlur={handleImperialHeightBlur}
                             className="w-full h-10 px-3 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                           />
                         </div>
@@ -951,6 +1052,7 @@ export function OnboardingWizard({
                                 e.target.value
                               )
                             }
+                            onBlur={handleImperialHeightBlur}
                             className="w-full h-10 px-3 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                           />
                         </div>
@@ -1262,7 +1364,24 @@ export function OnboardingWizard({
                         aria-expanded={showQuickTweak}
                         onClick={() => {
                           triggerHaptic(6);
-                          setShowQuickTweak((prev) => !prev);
+                          setShowQuickTweak((prev) => {
+                            const nextOpen = !prev;
+                            if (nextOpen) {
+                              setTweakCaloriesInput(
+                                String(
+                                  draft.customCalories ??
+                                    previewTargets.dailyCalories
+                                )
+                              );
+                              setTweakProteinInput(
+                                String(
+                                  draft.customProteinG ??
+                                    previewTargets.proteinG
+                                )
+                              );
+                            }
+                            return nextOpen;
+                          });
                         }}
                         className="touch-target inline-flex items-center gap-1.5 text-xs font-semibold text-foreground hover:opacity-90"
                       >
@@ -1274,11 +1393,18 @@ export function OnboardingWizard({
                           type="button"
                           onClick={() => {
                             triggerHaptic(6);
-                            setDraft((prev) => ({
-                              ...prev,
+                            const resetDraft: OnboardingDraft = {
+                              ...draft,
                               customCalories: null,
                               customProteinG: null,
-                            }));
+                            };
+                            const basePreview =
+                              previewTargetsFromDraft(resetDraft);
+                            setDraft(resetDraft);
+                            setTweakCaloriesInput(
+                              String(basePreview.dailyCalories)
+                            );
+                            setTweakProteinInput(String(basePreview.proteinG));
                           }}
                           className="text-[11px] font-semibold text-[var(--macro-calories)] hover:underline"
                         >
@@ -1307,17 +1433,11 @@ export function OnboardingWizard({
                             min={500}
                             max={10000}
                             step={50}
-                            value={draft.customCalories ?? previewTargets.dailyCalories}
-                            onChange={(e) => {
-                              const parsed = parseInt(e.target.value, 10);
-                              setDraft((prev) => ({
-                                ...prev,
-                                customCalories:
-                                  Number.isFinite(parsed) && parsed >= 500
-                                    ? parsed
-                                    : null,
-                              }));
-                            }}
+                            value={tweakCaloriesInput}
+                            onChange={(e) =>
+                              handleTweakCaloriesChange(e.target.value)
+                            }
+                            onBlur={handleTweakCaloriesBlur}
                             className="w-full h-9 px-3 text-sm tabular-nums rounded-xl bg-card border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                           />
                         </div>
@@ -1335,17 +1455,11 @@ export function OnboardingWizard({
                             min={20}
                             max={500}
                             step={5}
-                            value={draft.customProteinG ?? previewTargets.proteinG}
-                            onChange={(e) => {
-                              const parsed = parseInt(e.target.value, 10);
-                              setDraft((prev) => ({
-                                ...prev,
-                                customProteinG:
-                                  Number.isFinite(parsed) && parsed > 0
-                                    ? parsed
-                                    : null,
-                              }));
-                            }}
+                            value={tweakProteinInput}
+                            onChange={(e) =>
+                              handleTweakProteinChange(e.target.value)
+                            }
+                            onBlur={handleTweakProteinBlur}
                             className="w-full h-9 px-3 text-sm tabular-nums rounded-xl bg-card border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                           />
                         </div>

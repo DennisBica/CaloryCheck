@@ -263,4 +263,87 @@ describe('OnboardingWizard & Gate', () => {
     fireEvent.click(redoButton);
     expect(useLoggerStore.getState().isOnboardingOpen).toBe(true);
   });
+
+  it('preserves intermediate keyboard edits on Age, Imperial Height ft, and Step 5 Quick Tweak inputs without snapping or corrupting heightCm', async () => {
+    const onClose = vi.fn();
+    render(<OnboardingWizard open onClose={onClose} />);
+
+    // Step 1: pick Imperial -> Step 2 -> Step 3
+    fireEvent.click(screen.getByRole('button', { name: /imperial/i }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    // Step 3: Age input allows clearing and intermediate typing without snapping back
+    const ageInput = screen.getByLabelText(/age/i) as HTMLInputElement;
+    fireEvent.change(ageInput, { target: { value: '' } });
+    expect(ageInput.value).toBe('');
+    fireEvent.change(ageInput, { target: { value: '2' } });
+    expect(ageInput.value).toBe('2');
+    fireEvent.change(ageInput, { target: { value: '28' } });
+    expect(ageInput.value).toBe('28');
+
+    // Step 3: Set Imperial height to 5 ft 6 in (167.6 cm), then clear ft -> heightCm MUST NOT become 15.2 cm
+    const heightFtInput = screen.getByLabelText(/height \(ft\)/i) as HTMLInputElement;
+    const heightInInput = screen.getByLabelText(/height \(in\)/i) as HTMLInputElement;
+    fireEvent.change(heightFtInput, { target: { value: '5' } });
+    fireEvent.change(heightInInput, { target: { value: '6' } });
+
+    const beforeClearDraft = JSON.parse(
+      window.localStorage.getItem(ONBOARDING_DRAFT_STORAGE_KEY) || '{}'
+    );
+    expect(beforeClearDraft.heightCm).toBeCloseTo(167.6, 1);
+
+    fireEvent.change(heightFtInput, { target: { value: '' } });
+    expect(heightFtInput.value).toBe('');
+
+    const afterClearDraft = JSON.parse(
+      window.localStorage.getItem(ONBOARDING_DRAFT_STORAGE_KEY) || '{}'
+    );
+    expect(afterClearDraft.heightCm).toBeCloseTo(167.6, 1);
+
+    // Blur reconciles empty ft back to last valid height (5 ft 6 in)
+    fireEvent.blur(heightFtInput);
+    expect(heightFtInput.value).toBe('5');
+    expect(heightInInput.value).toBe('6');
+
+    // Advance Step 3 -> Step 4 -> Step 5
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    fireEvent.click(screen.getByRole('button', { name: /see my plan/i }));
+
+    // Open Quick Tweak
+    fireEvent.click(screen.getByRole('button', { name: /quick tweak/i }));
+
+    const calInput = screen.getByLabelText(/daily calories/i) as HTMLInputElement;
+    const proInput = screen.getByLabelText(/protein \(g\)/i) as HTMLInputElement;
+
+    // Simulate Backspace / intermediate typing: "200" -> "1" -> "1850"
+    fireEvent.change(calInput, { target: { value: '200' } });
+    expect(calInput.value).toBe('200');
+    fireEvent.change(calInput, { target: { value: '' } });
+    expect(calInput.value).toBe('');
+    fireEvent.change(calInput, { target: { value: '1' } });
+    expect(calInput.value).toBe('1');
+    fireEvent.change(calInput, { target: { value: '1850' } });
+    expect(calInput.value).toBe('1850');
+
+    // Simulate clearing Protein completely without immediate snap-back, then typing "140"
+    fireEvent.change(proInput, { target: { value: '' } });
+    expect(proInput.value).toBe('');
+    fireEvent.change(proInput, { target: { value: '14' } });
+    expect(proInput.value).toBe('14');
+    fireEvent.change(proInput, { target: { value: '140' } });
+    expect(proInput.value).toBe('140');
+
+    // Save and verify committed values
+    fireEvent.click(screen.getByRole('button', { name: /start tracking/i }));
+
+    await waitFor(async () => {
+      const saved = await db.userGoals.get('active');
+      expect(saved?.dailyCalories).toBe(1850);
+      expect(saved?.proteinG).toBe(140);
+      expect(saved?.profile?.age).toBe(28);
+      expect(saved?.profile?.heightCm).toBeCloseTo(167.6, 1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
 });
