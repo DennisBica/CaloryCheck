@@ -1,4 +1,5 @@
 import type { CatalogFoodRow } from '@/lib/foods/catalog-schema';
+import { rankCandidatesWasm } from '@/lib/foods/fts-ranker-wasm';
 
 export const FTS_OPERATORS = new Set(['AND', 'OR', 'NOT', 'NEAR']);
 
@@ -318,12 +319,13 @@ export function scoreCandidate(
   return score;
 }
 
-export function rankCandidates(
+export function rankCandidatesJs(
   candidates: Iterable<CandidateRow>,
   queryTokens: string[],
   options?: { limit?: number; region?: string }
 ): CatalogFoodRow[] {
   const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 20)));
+  if (Number.isNaN(limit)) return [];
   const queryNorm = queryTokens.join(' ');
 
   return Array.from(candidates)
@@ -343,4 +345,23 @@ export function rankCandidates(
     })
     .slice(0, limit)
     .map(({ candidate }) => candidate.row);
+}
+
+export function rankCandidates(
+  candidates: Iterable<CandidateRow>,
+  queryTokens: string[],
+  options?: { limit?: number; region?: string }
+): CatalogFoodRow[] {
+  const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 20)));
+  if (Number.isNaN(limit)) return [];
+
+  const list = Array.isArray(candidates) ? candidates : Array.from(candidates);
+  if (list.length === 0) return [];
+
+  const wasmRanked = rankCandidatesWasm(list, queryTokens, limit, options?.region);
+  if (wasmRanked !== null) {
+    return wasmRanked;
+  }
+
+  return rankCandidatesJs(list, queryTokens, options);
 }

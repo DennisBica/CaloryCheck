@@ -11,6 +11,7 @@ import {
   tokenizeQuery,
   type CandidateRow,
 } from '@/lib/foods/fts-query';
+import { initFtsRankerWasmFromUrl } from '@/lib/foods/fts-ranker-wasm';
 import type { Database, SAHPoolUtil, SqlValue } from '@sqlite.org/sqlite-wasm';
 
 export interface CatalogSyncState {
@@ -493,7 +494,7 @@ function searchDb(
 
   if (candidates.size === 0) return [];
 
-  const ranked = rankCandidates(candidates.values(), tokens, {
+  const ranked = rankCandidates(Array.from(candidates.values()), tokens, {
     limit,
     region: options?.region,
   });
@@ -681,6 +682,10 @@ if (isDedicatedWorker) {
         version: manifest.version,
         progressPct: 1,
       });
+
+      // Warm the Rust-WASM FTS5 candidate ranker concurrently with SQLite-WASM init;
+      // falls back transparently to TypeScript if unavailable.
+      void initFtsRankerWasmFromUrl('/wasm/fts-ranker.wasm');
 
       const sqlite3Module = await import('@sqlite.org/sqlite-wasm');
       const sqlite3Init = sqlite3Module.default as unknown as (opts?: {

@@ -26,6 +26,10 @@ import {
   tokenizeQuery,
   type CandidateRow,
 } from '@/lib/foods/fts-query';
+import {
+  initFtsRankerWasmFromBytes,
+  isFtsRankerWasmReady,
+} from '@/lib/foods/fts-ranker-wasm';
 
 export { sanitizeFtsQuery, getActiveCatalogManifest, getActiveCatalogGzipPath };
 
@@ -112,6 +116,17 @@ async function getCatalogClient(): Promise<Client | null> {
     const normalizedPath = dbPath.replace(/\\/g, '/');
     const client = createClient({ url: `file:${normalizedPath}` });
     await client.execute('PRAGMA query_only = ON');
+
+    // Warm the Rust-WASM FTS5 candidate ranker in the background/before first search;
+    // falls back transparently to TypeScript if the .wasm binary is unavailable.
+    if (!isFtsRankerWasmReady()) {
+      const wasmPath = path.resolve(process.cwd(), 'public', 'wasm', 'fts-ranker.wasm');
+      await fsp
+        .readFile(wasmPath)
+        .then((buf) => initFtsRankerWasmFromBytes(buf))
+        .catch(() => false);
+    }
+
     cachedClient = client;
     cachedEnvCatalogDir = currentEnvDir;
     return client;
@@ -220,7 +235,7 @@ export async function searchServerCatalog(
 
   if (candidates.size === 0) return [];
 
-  const ranked = rankCandidates(candidates.values(), tokens, {
+  const ranked = rankCandidates(Array.from(candidates.values()), tokens, {
     limit,
     region: options?.region,
   });
