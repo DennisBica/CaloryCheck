@@ -1,5 +1,7 @@
 import 'fake-indexeddb/auto';
 import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { hydrateRoot } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   render,
@@ -167,6 +169,64 @@ describe('Local-Only Mode boot bypass, settings re-auth, and UI gating', () => {
     });
     expect(screen.getByTestId('local-only-app')).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('hydrates without mismatch when in-app Local-Only Mode is active on reload, then transitions to Local-Only Mode without fetching sync-session', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onRecoverableError = vi.fn();
+
+    // 1. Server render (no localStorage, server LOCAL_ONLY unset -> renders "Checking Cloud Sync...")
+    const serverHtml = renderToString(
+      <AppBootGate forceGate>
+        <div data-testid="hydrated-local-app">Hydrated Ready</div>
+      </AppBootGate>
+    );
+    expect(serverHtml).toContain('Checking Cloud Sync...');
+
+    // 2. Client has in-app Local-Only enabled in localStorage on reload
+    setUserLocalOnly(true);
+
+    const container = document.createElement('div');
+    container.innerHTML = serverHtml;
+    document.body.appendChild(container);
+
+    let root: ReturnType<typeof hydrateRoot> | null = null;
+    try {
+      await act(async () => {
+        root = hydrateRoot(
+          container,
+          <AppBootGate forceGate>
+            <div data-testid="hydrated-local-app">Hydrated Ready</div>
+          </AppBootGate>,
+          { onRecoverableError }
+        );
+      });
+
+      // Zero hydration mismatches during initial client hydration
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // Effect immediately updates status label to "Local-Only Mode" before waitMinHold finishes
+      expect(container.textContent).toContain('Local-Only Mode');
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Advance past hold + confirm beat + dissolve -> reveals app cleanly
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1450);
+      });
+      expect(
+        container.querySelector('[data-testid="hydrated-local-app"]')
+      ).not.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        root?.unmount();
+      });
+      container.remove();
+    }
   });
 
   it('Review Focus #3: toggling Local-Only OFF in LocalOnlyCard re-checks /api/auth/sync-session and locks syncAuthLocked when unauthenticated', async () => {
