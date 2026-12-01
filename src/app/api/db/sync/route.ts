@@ -21,6 +21,50 @@ const VALID_TABLES = new Set<CentralTableName>([
 ]);
 const VALID_OPS = new Set(['put', 'delete', 'clear']);
 
+function sanitizeLogText(text: string): string {
+  return text
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^@\s/]+@/g, '$1[redacted]@')
+    .replace(
+      /([?&](?:auth_?token|access_?key|token|key|api_?key|password|secret)=)[^&\s]+/gi,
+      '$1[redacted]'
+    )
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+}
+
+function formatSyncError(err: unknown): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+
+  for (
+    let depth = 0;
+    depth < 6 && current !== undefined && current !== null;
+    depth++
+  ) {
+    if (typeof current === 'object') {
+      if (seen.has(current)) break;
+      seen.add(current);
+    }
+
+    const rawMessage =
+      current instanceof Error
+        ? current.message
+        : typeof current === 'string'
+          ? current
+          : 'Unknown error';
+    const sanitized = sanitizeLogText(rawMessage);
+    if (depth === 0) {
+      parts.push(sanitized);
+    } else if (sanitized) {
+      parts.push(`cause: ${sanitized}`);
+    }
+
+    current = current instanceof Error ? current.cause : undefined;
+  }
+
+  return parts.join(' | ');
+}
+
 export async function GET(request?: Request) {
   const authError = requireSyncAuth(request);
   if (authError) return authError;
@@ -33,6 +77,7 @@ export async function GET(request?: Request) {
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
+    console.error(`[sync] GET failed: ${formatSyncError(err)}`);
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json(
       { ok: false, error: message },
@@ -93,6 +138,7 @@ export async function POST(request: Request) {
       { status: 400, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
+    console.error(`[sync] POST failed: ${formatSyncError(err)}`);
     const statusCode =
       err instanceof ZodError || err instanceof SyntaxError ? 400 : 500;
     const message = err instanceof Error ? err.message : String(err);

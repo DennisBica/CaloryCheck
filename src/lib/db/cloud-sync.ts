@@ -390,10 +390,12 @@ async function runSyncWithCentralDb(
       throw new Error(data.error || 'Central DB sync returned an error');
     }
 
-    safeSetLocalStorage(MIGRATED_KEY, '1');
-    safeRemoveLocalStorage(DIRTY_SYNC_KEY);
-    if (effectivePushMode === 'replace') {
-      safeRemoveLocalStorage(PENDING_REPLACE_SYNC_KEY);
+    if (data.configured) {
+      safeSetLocalStorage(MIGRATED_KEY, '1');
+      safeRemoveLocalStorage(DIRTY_SYNC_KEY);
+      if (effectivePushMode === 'replace') {
+        safeRemoveLocalStorage(PENDING_REPLACE_SYNC_KEY);
+      }
     }
   } else {
     const res = await fetch('/api/db/sync', {
@@ -418,6 +420,44 @@ async function runSyncWithCentralDb(
 
   if (useLoggerStore.getState().syncAuthLocked) {
     useLoggerStore.getState().setSyncAuthLocked(false);
+  }
+
+  if (!data.configured) {
+    safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
+    const [
+      foodLogsCount,
+      foodsCacheCount,
+      customRecipesCount,
+      userGoalsCount,
+      weightLogsCount,
+      pinnedFoodsCount,
+      tombstonesCount,
+    ] = await Promise.all([
+      dbInstance.foodLogs.count(),
+      dbInstance.foodsCache.count(),
+      dbInstance.customRecipes.count(),
+      dbInstance.userGoals.count(),
+      dbInstance.weightLogs.count(),
+      dbInstance.pinnedFoods.count(),
+      dbInstance.tombstones.count(),
+    ]);
+
+    return {
+      ok: true,
+      configured: false,
+      mode: data.mode ?? 'vercel-ephemeral',
+      label: data.label ?? 'Ephemeral (/tmp)',
+      counts: {
+        foodLogs: foodLogsCount,
+        foodsCache: foodsCacheCount,
+        customRecipes: customRecipesCount,
+        userGoals: userGoalsCount,
+        weightLogs: weightLogsCount,
+        pinnedFoods: pinnedFoodsCount,
+        tombstones: tombstonesCount,
+      },
+      syncedAt: Date.now(),
+    };
   }
 
   const incoming = data.tables ?? {};
