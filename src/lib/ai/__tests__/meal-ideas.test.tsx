@@ -10,7 +10,7 @@ import {
 import { clearAiRuntimeCaches } from '@/lib/ai/openai-compat';
 import { consumeProgressStream, type AiProgressPhase } from '@/lib/ai/meal-scan-progress';
 import { setStaplesCache } from '@/lib/foods/staples-search';
-import { POST as postMealIdeas } from '@/app/api/ai/meal-ideas/route';
+import { POST as postMealIdeas, maxDuration as mealIdeasMaxDuration } from '@/app/api/ai/meal-ideas/route';
 import { AiMealIdeasDrawer } from '@/components/scanner/ai-meal-ideas-drawer';
 import { AiMealScannerSheet } from '@/components/scanner/ai-meal-scanner-sheet';
 import { AppShell } from '@/components/shell/app-shell';
@@ -415,6 +415,107 @@ describe('Task 12: AI Meal Ideas ("Fill My Remaining Macros")', () => {
       expect(seen.some((s) => s.phase === 'finalizing')).toBe(true);
       expect(result.ideas).toHaveLength(1);
       expect(result.ideas[0].title).toBe('Tofu Sisig Bowl');
+    });
+
+    it('exports maxDuration = 240, sets X-AI-Timeout-Ms, and emits provider_connected keepalive during reasoning bursts', async () => {
+      expect(mealIdeasMaxDuration).toBe(240);
+
+      vi.useFakeTimers();
+      try {
+        process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+        process.env.AI_API_KEY = 'sk-test';
+        process.env.AI_MODEL = 'qwen-3.5-local';
+        delete process.env.AI_OVERALL_TIMEOUT_MS;
+
+        const mockIdeasJson = JSON.stringify({
+          ideas: [
+            {
+              title: 'Chicken Tinola',
+              prepMinutes: 25,
+              summary: 'Warm ginger chicken soup.',
+              items: [
+                {
+                  name: 'Chicken Thigh',
+                  grams: 180,
+                  per100g: { calories: 170, protein: 24, carbs: 0, fat: 8, fiber: 0 },
+                },
+              ],
+            },
+          ],
+        });
+        const encoder = new TextEncoder();
+
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockImplementation(async () => {
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                setTimeout(() => {
+                  controller.enqueue(
+                    encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"planning"}}]}\n\n')
+                  );
+                }, 16_000);
+                setTimeout(() => {
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({ choices: [{ delta: { content: mockIdeasJson } }] })}\n\n`
+                    )
+                  );
+                  controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                  controller.close();
+                }, 20_000);
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+            });
+          })
+        );
+
+        const req1 = new Request('http://localhost/api/ai/meal-ideas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify({
+            remaining: { calories: 550, protein: 40, carbs: 55, fat: 15, fiber: 8 },
+          }),
+        });
+
+        const res1 = await postMealIdeas(req1);
+        expect(res1.headers.get('x-ai-timeout-ms')).toBe('240000');
+
+        const seen: Array<{ phase: AiProgressPhase; chunks?: number }> = [];
+        const p1 = consumeProgressStream<{ ideas: Array<{ title: string }> }>(res1, {
+          onProgress: (phase, chunks) => seen.push({ phase, chunks }),
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        const result1 = await p1;
+
+        const firstReceivingIdx = seen.findIndex((s) => s.phase === 'receiving_output');
+        expect(firstReceivingIdx).toBeGreaterThan(-1);
+        const connectedBeforeContent = seen
+          .slice(0, firstReceivingIdx)
+          .filter((s) => s.phase === 'provider_connected');
+        expect(connectedBeforeContent.length).toBeGreaterThanOrEqual(2);
+        expect(result1.ideas[0].title).toBe('Chicken Tinola');
+
+        process.env.AI_OVERALL_TIMEOUT_MS = '360000';
+        clearAiRuntimeCaches();
+        const req2 = new Request('http://localhost/api/ai/meal-ideas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify({
+            remaining: { calories: 550, protein: 40, carbs: 55, fat: 15, fiber: 8 },
+          }),
+        });
+        const res2 = await postMealIdeas(req2);
+        expect(res2.headers.get('x-ai-timeout-ms')).toBe('360000');
+        const p2 = consumeProgressStream(res2);
+        await vi.advanceTimersByTimeAsync(20_000);
+        await p2;
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

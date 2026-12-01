@@ -61,10 +61,23 @@ const MEAL_SCAN_JPEG_QUALITY = 0.72;
 const CLIENT_SCAN_CACHE_LIMIT = 16;
 const SPECULATIVE_SCAN_DEBOUNCE_MS = 600;
 const MAX_SCAN_RETRY_ATTEMPTS = 2;
-const CLIENT_SCAN_TIMEOUT_MS = 65_000;
+const DEFAULT_CLIENT_SCAN_TIMEOUT_MS = 250_000;
+const CLIENT_TIMEOUT_GRACE_MS = 10_000;
+const MIN_SERVER_TIMEOUT_HEADER_MS = 5_000;
+const MAX_SERVER_TIMEOUT_HEADER_MS = 3_600_000;
 const CLIENT_RETRY_BASE_DELAY_MS = 1500;
 const CLIENT_RETRY_MAX_DELAY_MS = 8000;
-const RETRYABLE_SCAN_STATUSES = new Set([408, 422, 429, 500, 502, 503, 504]);
+const RETRYABLE_SCAN_STATUSES = new Set([408, 422, 429, 500, 502, 503]);
+
+function parseServerTimeoutHeaderMs(headers: Headers | undefined): number | null {
+  const raw = typeof headers?.get === 'function' ? headers.get('x-ai-timeout-ms') : null;
+  if (!raw) return null;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < MIN_SERVER_TIMEOUT_HEADER_MS) {
+    return null;
+  }
+  return Math.min(MAX_SERVER_TIMEOUT_HEADER_MS, Math.round(parsed));
+}
 
 function MealScanProgressPill({
   phase,
@@ -423,14 +436,15 @@ export function AiMealScannerSheet({
             setScanChunks(0);
           }
 
+          const attemptStartedAt = Date.now();
           const attemptController = new AbortController();
           let timedOut = false;
           const onOuterAbort = () => attemptController.abort();
           controller.signal.addEventListener('abort', onOuterAbort, { once: true });
-          const timeoutId = setTimeout(() => {
+          let timeoutId = setTimeout(() => {
             timedOut = true;
             attemptController.abort();
-          }, CLIENT_SCAN_TIMEOUT_MS);
+          }, DEFAULT_CLIENT_SCAN_TIMEOUT_MS);
 
           let res: Response | null = null;
           let data: { items?: Partial<AiDraftItem>[]; error?: string };
@@ -444,6 +458,19 @@ export function AiMealScannerSheet({
               body: JSON.stringify(requestBody),
               signal: attemptController.signal,
             });
+
+            const serverTimeoutMs = parseServerTimeoutHeaderMs(res.headers);
+            if (serverTimeoutMs !== null) {
+              clearTimeout(timeoutId);
+              const remainingMs = Math.max(
+                1_000,
+                serverTimeoutMs + CLIENT_TIMEOUT_GRACE_MS - (Date.now() - attemptStartedAt)
+              );
+              timeoutId = setTimeout(() => {
+                timedOut = true;
+                attemptController.abort();
+              }, remainingMs);
+            }
 
             data = await consumeProgressStream<{ items?: Partial<AiDraftItem>[]; error?: string }>(
               res,
@@ -495,6 +522,10 @@ export function AiMealScannerSheet({
               throw new Error(errMsg);
             }
 
+            if (timedOut) {
+              throw new Error('AI meal scan timed out. Please try again.');
+            }
+
             if (attempt < maxRetries) {
               const delayMs = parseClientRetryDelayMs(undefined, attempt);
               attempt += 1;
@@ -502,11 +533,6 @@ export function AiMealScannerSheet({
               continue;
             }
 
-            if (timedOut) {
-              throw new Error(
-                'AI meal scan timed out after multiple attempts. Please try again.'
-              );
-            }
             throw err instanceof Error
               ? err
               : new Error('Network error while scanning meal. Please try again.');

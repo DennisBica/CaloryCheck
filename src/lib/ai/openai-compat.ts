@@ -182,6 +182,7 @@ export interface CallVisionOptions {
   noRetry?: boolean;
   onPhase?: (phase: AiProgressPhase) => void;
   onChunk?: (info: { chunks: number; bytes: number }) => void;
+  onActivity?: () => void;
 }
 
 export interface VisionCompletionResult {
@@ -190,14 +191,49 @@ export interface VisionCompletionResult {
   keyIndex: number;
 }
 
+export interface ServerAiTimeouts {
+  overallTimeoutMs: number;
+  inactivityTimeoutMs: number;
+}
+
+export const DEFAULT_AI_OVERALL_TIMEOUT_MS = 240_000;
+export const DEFAULT_AI_INACTIVITY_TIMEOUT_MS = 55_000;
+export const MIN_AI_TIMEOUT_MS = 5_000;
+
 const TRANSIENT_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
 const MAX_TRANSIENT_RETRIES = 2;
 const INITIAL_RETRY_DELAY_MS = 350;
 const MAX_SERVER_RETRY_DELAY_MS = 4000;
-const DEFAULT_COMPLETION_TIMEOUT_MS = 45_000;
-const DEFAULT_STREAM_INITIAL_TIMEOUT_MS = 25_000;
-const DEFAULT_STREAM_STALL_TIMEOUT_MS = 20_000;
-const STREAM_HARD_CAP_MS = 55_000;
+
+function parseTimeoutEnvMs(raw: string | undefined, fallbackMs: number): number {
+  if (!raw) return fallbackMs;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallbackMs;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return fallbackMs;
+  }
+  return Math.max(MIN_AI_TIMEOUT_MS, Math.round(parsed));
+}
+
+/**
+ * Resolves server-side AI request timeout limits from environment variables:
+ * - `AI_OVERALL_TIMEOUT_MS` (default 240,000 ms / 4 minutes)
+ * - `AI_INACTIVITY_TIMEOUT_MS` (default 55,000 ms / 55 seconds)
+ * Non-positive or invalid values fall back to defaults; positive values below 5,000 ms clamp to 5,000 ms.
+ */
+export function getServerAiTimeouts(): ServerAiTimeouts {
+  return {
+    overallTimeoutMs: parseTimeoutEnvMs(
+      process.env.AI_OVERALL_TIMEOUT_MS,
+      DEFAULT_AI_OVERALL_TIMEOUT_MS
+    ),
+    inactivityTimeoutMs: parseTimeoutEnvMs(
+      process.env.AI_INACTIVITY_TIMEOUT_MS,
+      DEFAULT_AI_INACTIVITY_TIMEOUT_MS
+    ),
+  };
+}
 
 function isGeminiReasoningCandidate(baseUrl: string, model: string): boolean {
   return (
@@ -229,7 +265,7 @@ interface StreamWatchdog {
 }
 
 function createStreamWatchdog(params: {
-  initialTimeoutMs: number;
+  initialTimeoutMs?: number;
   stallTimeoutMs: number;
   hardCapMs: number;
   externalSignal?: AbortSignal;
@@ -277,22 +313,24 @@ function createStreamWatchdog(params: {
       clearTimers();
       if (!controller.signal.aborted) {
         controller.abort(
-          new AiServiceError('AI streaming request exceeded maximum duration', 504)
+          new AiServiceError('AI request exceeded maximum duration', 504)
         );
       }
     }, params.hardCapMs);
 
-    initialTimer = setTimeout(() => {
-      if (initialTimer !== null) {
-        clearTimeout(initialTimer);
-        initialTimer = null;
-      }
-      if (!controller.signal.aborted) {
-        controller.abort(
-          new AiServiceError('AI provider timed out before responding', 504)
-        );
-      }
-    }, params.initialTimeoutMs);
+    if (params.initialTimeoutMs !== undefined) {
+      initialTimer = setTimeout(() => {
+        if (initialTimer !== null) {
+          clearTimeout(initialTimer);
+          initialTimer = null;
+        }
+        if (!controller.signal.aborted) {
+          controller.abort(
+            new AiServiceError('AI provider timed out before responding', 504)
+          );
+        }
+      }, params.initialTimeoutMs);
+    }
   }
 
   const resetStallTimer = () => {
@@ -623,17 +661,20 @@ async function executeCandidateCompletion(
   config: ServerAiConfig,
   messages: unknown[],
   options?: CallVisionOptions,
-  allowTransientRetry: boolean = config.candidates.length === 1
+  allowTransientRetry: boolean = config.candidates.length === 1,
+  requestDeadlineAt?: number
 ): Promise<string> {
   const startedAt = Date.now();
   const isStreamMode = options?.stream === true;
   const effectiveAllowRetry = !options?.noRetry && allowTransientRetry;
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
-  const initialTimeoutMs =
-    options?.initialTimeoutMs ?? options?.timeoutMs ?? DEFAULT_STREAM_INITIAL_TIMEOUT_MS;
-  const stallTimeoutMs = options?.stallTimeoutMs ?? DEFAULT_STREAM_STALL_TIMEOUT_MS;
+  const { overallTimeoutMs: envOverallMs, inactivityTimeoutMs: envInactivityMs } =
+    getServerAiTimeouts();
+  const overallTimeoutMs = options?.timeoutMs ?? envOverallMs;
+  const inactivityTimeoutMs = options?.stallTimeoutMs ?? envInactivityMs;
+  const explicitInitialTimeoutMs = options?.initialTimeoutMs;
   const attemptLabel = formatDiagnosticAttempt(candidate, config);
-  const getRemainingStreamBudgetMs = (): number => STREAM_HARD_CAP_MS - (Date.now() - startedAt);
+  const effectiveDeadlineAt = requestDeadlineAt ?? startedAt + overallTimeoutMs;
+  const getRemainingBudgetMs = (): number => effectiveDeadlineAt - Date.now();
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -668,32 +709,20 @@ async function executeCandidateCompletion(
       payload.stream = true;
     }
 
-    let watchdog: StreamWatchdog | null = null;
-    let requestSignal: AbortSignal;
-
-    if (isStreamMode) {
-      const remainingHardCapMs = getRemainingStreamBudgetMs();
-      if (remainingHardCapMs <= 0) {
-        throw new AiServiceError('AI streaming request exceeded maximum duration', 504);
-      }
-
-      if (flags.useStream) {
-        watchdog = createStreamWatchdog({
-          initialTimeoutMs: Math.min(initialTimeoutMs, remainingHardCapMs),
-          stallTimeoutMs: Math.min(stallTimeoutMs, remainingHardCapMs),
-          hardCapMs: remainingHardCapMs,
-          externalSignal: options?.signal,
-        });
-        requestSignal = watchdog.signal;
-      } else {
-        requestSignal = buildAbortSignal(
-          Math.min(timeoutMs, remainingHardCapMs),
-          options?.signal
-        );
-      }
-    } else {
-      requestSignal = buildAbortSignal(timeoutMs, options?.signal);
+    const remainingBudgetMs = getRemainingBudgetMs();
+    if (remainingBudgetMs <= 0) {
+      throw new AiServiceError('AI request exceeded maximum duration', 504);
     }
+
+    const watchdog = createStreamWatchdog({
+      ...(isStreamMode && flags.useStream && explicitInitialTimeoutMs !== undefined
+        ? { initialTimeoutMs: Math.min(explicitInitialTimeoutMs, remainingBudgetMs) }
+        : {}),
+      stallTimeoutMs: Math.min(inactivityTimeoutMs, remainingBudgetMs),
+      hardCapMs: remainingBudgetMs,
+      externalSignal: options?.signal,
+    });
+    const requestSignal = watchdog.signal;
 
     try {
       const response = await fetch(endpoint, {
@@ -731,7 +760,7 @@ async function executeCandidateCompletion(
             fallbackDelayMs,
             MAX_SERVER_RETRY_DELAY_MS
           );
-          if (isStreamMode && getRemainingStreamBudgetMs() <= delayMs) {
+          if (getRemainingBudgetMs() <= delayMs) {
             return result;
           }
           watchdog?.dispose();
@@ -755,7 +784,7 @@ async function executeCandidateCompletion(
             MAX_SERVER_RETRY_DELAY_MS,
             INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt)
           );
-          if (isStreamMode && getRemainingStreamBudgetMs() <= delayMs) {
+          if (getRemainingBudgetMs() <= delayMs) {
             throw err;
           }
           attempt += 1;
@@ -919,6 +948,7 @@ async function executeCandidateCompletion(
         signal: activeWatchdog?.signal ?? options?.signal,
         onActivity: () => {
           activeWatchdog?.resetStallTimer();
+          options?.onActivity?.();
         },
         onChunk: (info) => {
           activeWatchdog?.resetStallTimer();
@@ -1027,6 +1057,10 @@ export async function callVisionChatCompletionWithMeta(
     );
   }
 
+  const requestStartedAt = Date.now();
+  const overallTimeoutMs = options?.timeoutMs ?? getServerAiTimeouts().overallTimeoutMs;
+  const requestDeadlineAt = requestStartedAt + overallTimeoutMs;
+
   const endpoint = normalizeChatEndpoint(config.baseUrl);
   const pingTimeoutMs = options?.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS;
   const shouldPing = !options?.skipPing && config.candidates.length > 1;
@@ -1061,6 +1095,10 @@ export async function callVisionChatCompletionWithMeta(
 
   let lastError: AiServiceError | null = null;
   for (let i = 0; i < uniqueOrdered.length; i++) {
+    if (Date.now() >= requestDeadlineAt) {
+      lastError ??= new AiServiceError('AI request exceeded maximum duration', 504);
+      break;
+    }
     const candidate = uniqueOrdered[i];
     const isLastCandidate = i === uniqueOrdered.length - 1;
 
@@ -1071,7 +1109,8 @@ export async function callVisionChatCompletionWithMeta(
         config,
         messages,
         options,
-        isLastCandidate
+        isLastCandidate,
+        requestDeadlineAt
       );
       setCandidateHealth(endpoint, candidate, true);
       return {
@@ -1093,6 +1132,13 @@ export async function callVisionChatCompletionWithMeta(
         const rawMsg = err instanceof Error ? err.message : String(err);
         const safeMsg = sanitizeError(rawMsg, config.apiKeys, config.customHeaders);
         lastError = new AiServiceError(`AI completion request failed: ${safeMsg}`, 502);
+      }
+
+      const isOverallBudgetExhausted =
+        Date.now() >= requestDeadlineAt ||
+        (lastError.status === 504 && lastError.message.includes('maximum duration'));
+      if (isOverallBudgetExhausted) {
+        throw lastError;
       }
     }
   }
