@@ -22,7 +22,8 @@ import { TdeeChart } from '@/components/trends/tdee-chart';
 import { IntakeTrendChart } from '@/components/trends/intake-trend-chart';
 import { WeeklyCheckInCard } from '@/components/trends/weekly-checkin-card';
 import { WeightHistoryList } from '@/components/trends/weight-history-list';
-import { formatInt, formatWeight } from '@/components/trends/chart-utils';
+import { formatInt } from '@/components/trends/chart-utils';
+import { formatWeight, resolveUnitSystem } from '@/lib/nutrition/unit-conversion';
 import { MicronutrientPanel } from '@/components/dashboard/micronutrient-panel';
 import {
   AnimatedNumber,
@@ -147,7 +148,8 @@ export default function TrendsPage() {
   );
 
   const activeGoals = userGoals ?? fallbackGoals;
-  const weightUnit: 'kg' | 'lb' = activeGoals.weightUnit === 'lb' ? 'lb' : 'kg';
+  const weightUnit: 'kg' | 'lb' =
+    resolveUnitSystem(activeGoals) === 'imperial' ? 'lb' : 'kg';
 
   const safeFoodLogs = useMemo(() => foodLogs ?? [], [foodLogs]);
   const safeWeightLogs = useMemo(() => weightLogs ?? [], [weightLogs]);

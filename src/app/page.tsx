@@ -10,7 +10,7 @@ import { DEFAULT_RDA_MICROS, resolveGoalsForDate } from '@/lib/nutrition/goals';
 import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
 import { computeAdaptiveTdee } from '@/lib/nutrition/adaptive-tdee';
 import { computeRangeAnalytics } from '@/lib/nutrition/analytics';
-import { formatWeight } from '@/components/trends/chart-utils';
+import { formatWeight, resolveUnitSystem } from '@/lib/nutrition/unit-conversion';
 import { MacroBentoGrid, type DayNutritionPoint } from '@/components/dashboard/macro-bento-grid';
 import {
   HabitsAnalyticsGrid,
@@ -186,7 +186,8 @@ export default function HomePage() {
   );
 
   const activeGoals = userGoals ?? fallbackGoals;
-  const weightUnit: 'kg' | 'lb' = activeGoals.weightUnit === 'lb' ? 'lb' : 'kg';
+  const weightUnit: 'kg' | 'lb' =
+    resolveUnitSystem(activeGoals) === 'imperial' ? 'lb' : 'kg';
   const resolvedActiveGoals = useMemo(
     () => resolveGoalsForDate(activeGoals, activeDate),
     [activeGoals, activeDate]

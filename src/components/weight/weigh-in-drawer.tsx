@@ -12,9 +12,15 @@ import {
   triggerHaptic,
 } from '@/lib/motion';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
+import {
+  KG_TO_LB,
+  kgToLb,
+  lbToKg,
+  resolveUnitSystem,
+} from '@/lib/nutrition/unit-conversion';
 import type { WeightLogEntry } from '@/types/nutrition';
 
-export const KG_TO_LB = 2.20462;
+export { KG_TO_LB };
 
 export interface WeighInDrawerProps {
   open: boolean;
@@ -57,10 +63,8 @@ export function buildRecordedAtForDate(
 }
 
 function formatWeightForUnit(weightKg: number, unit: 'kg' | 'lb'): string {
-  if (unit === 'lb') {
-    return String(Number((weightKg * KG_TO_LB).toFixed(2)));
-  }
-  return String(Number(weightKg.toFixed(2)));
+  const value = unit === 'lb' ? kgToLb(weightKg) : weightKg;
+  return String(Number(value.toFixed(2)));
 }
 
 interface WeighInContentProps {
@@ -107,7 +111,8 @@ function WeighInContent({
         ]);
         if (cancelled) return;
 
-        const preferredUnit: 'kg' | 'lb' = goals?.weightUnit === 'lb' ? 'lb' : 'kg';
+        const preferredUnit: 'kg' | 'lb' =
+          resolveUnitSystem(goals) === 'imperial' ? 'lb' : 'kg';
 
         if (preferredUnit !== 'kg' && !hasUserEditedWeight) {
           setUnit(preferredUnit);
@@ -163,8 +168,8 @@ function WeighInContent({
     if (Number.isFinite(parsed) && parsed > 0) {
       const converted =
         nextUnit === 'lb'
-          ? Number((parsed * KG_TO_LB).toFixed(2))
-          : Number((parsed / KG_TO_LB).toFixed(2));
+          ? Number(kgToLb(parsed).toFixed(2))
+          : Number(lbToKg(parsed).toFixed(2));
       setWeightStr(String(converted));
     }
     setUnit(nextUnit);
@@ -191,7 +196,7 @@ function WeighInContent({
 
     const weightKg =
       unit === 'lb'
-        ? Math.round((rawWeight / KG_TO_LB) * 100) / 100
+        ? Math.round(lbToKg(rawWeight) * 100) / 100
         : Math.round(rawWeight * 100) / 100;
 
     if (weightKg > 500) {
@@ -250,7 +255,7 @@ function WeighInContent({
 
       const displayLabel =
         unit === 'lb'
-          ? `${Number((weightKg * KG_TO_LB).toFixed(2))} lb`
+          ? `${Number(kgToLb(weightKg).toFixed(2))} lb`
           : `${Number(weightKg.toFixed(2))} kg`;
 
       showUndoToast({
@@ -281,8 +286,8 @@ function WeighInContent({
   const convertedPreview =
     Number.isFinite(parsedPreview) && parsedPreview > 0
       ? unit === 'lb'
-        ? `${Number((parsedPreview / KG_TO_LB).toFixed(2))} kg`
-        : `${Number((parsedPreview * KG_TO_LB).toFixed(2))} lb`
+        ? `${Number(lbToKg(parsedPreview).toFixed(2))} kg`
+        : `${Number(kgToLb(parsedPreview).toFixed(2))} lb`
       : null;
 
   const isTest = isTestEnvironment();

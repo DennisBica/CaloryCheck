@@ -152,6 +152,9 @@ export const UserProfileSchema = z.object({
   activityMultiplier: z.number(),
   goalDeltaKcal: z.number(),
   proteinPerKg: z.number(),
+  dietaryPreferences: z.array(z.string()).optional(),
+  allergies: z.array(z.string()).optional(),
+  dietaryNote: z.string().optional(),
 });
 
 export const UserGoalsSchema = z.object({
@@ -168,6 +171,9 @@ export const UserGoalsSchema = z.object({
   weeklyCyclingEnabled: z.boolean().optional(),
   weeklySchedule: WeeklyScheduleSchema.optional(),
   weightUnit: z.enum(['kg', 'lb']).optional(),
+  unitSystem: z.enum(['metric', 'imperial']).optional(),
+  onboardingCompletedAt: z.number().optional(),
+  onboardingDismissedAt: z.number().optional(),
   lastCheckInAt: z.number().optional(),
   lastCheckInDismissedAt: z.number().optional(),
   profile: UserProfileSchema.optional(),

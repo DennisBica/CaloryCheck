@@ -29,6 +29,16 @@ import {
   EXTENDED_NUTRIENT_METADATA,
   DEFAULT_EXTENDED_TARGETS,
 } from '@/lib/nutrition/daily-summary';
+import {
+  KG_TO_LB,
+  cmToFeetInches,
+  feetInchesToCm,
+  kgToLb,
+  lbToKg,
+  resolveUnitSystem,
+  type UnitSystem,
+} from '@/lib/nutrition/unit-conversion';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { triggerHaptic } from '@/lib/motion';
 import type {
   DailyMacroTargets,
@@ -44,6 +54,38 @@ const GOAL_RATE_PRESETS = [
   { value: 250, label: '+250' },
   { value: 500, label: '+500' },
 ];
+
+const UNIT_SYSTEM_OPTIONS = [
+  {
+    value: 'metric' as const,
+    label: (
+      <span className="inline-flex items-baseline gap-1">
+        <span>Metric</span>
+        <span className="text-[10px] opacity-70 font-normal">kg/cm</span>
+      </span>
+    ),
+  },
+  {
+    value: 'imperial' as const,
+    label: (
+      <span className="inline-flex items-baseline gap-1">
+        <span>Imperial</span>
+        <span className="text-[10px] opacity-70 font-normal">lb/ft</span>
+      </span>
+    ),
+  },
+] as const;
+
+function formatWeightInput(weightKg: number, unitSystem: UnitSystem): string {
+  if (!Number.isFinite(weightKg) || weightKg <= 0) return '';
+  const value = unitSystem === 'imperial' ? kgToLb(weightKg) : weightKg;
+  return String(Number(value.toFixed(1)));
+}
+
+function formatHeightCmInput(heightCm: number): string {
+  if (!Number.isFinite(heightCm) || heightCm <= 0) return '';
+  return String(Number(heightCm.toFixed(1)));
+}
 
 const WEEKDAY_LABELS: Record<WeekdayKey, string> = {
   mon: 'Mon',
@@ -90,13 +132,22 @@ function toDailyMacroTargets(t: {
 
 export function GoalsCalculatorForm() {
   const [targetMode, setTargetMode] = useState<'calculator' | 'custom'>('calculator');
-  const [weightUnit, setWeightUnit] = useState<'kg' | 'lb'>('kg');
+  const [unitSystem, setUnitSystem] = useState<UnitSystem>('metric');
+  const weightUnit: 'kg' | 'lb' = unitSystem === 'imperial' ? 'lb' : 'kg';
 
-  // Mifflin-St Jeor profile inputs
+  // Mifflin-St Jeor profile inputs (canonical metric storage)
   const [sex, setSex] = useState<'male' | 'female'>('male');
   const [age, setAge] = useState<number>(30);
   const [weightKg, setWeightKg] = useState<number>(75);
   const [heightCm, setHeightCm] = useState<number>(175);
+  const [weightInput, setWeightInput] = useState<string>('75');
+  const [heightCmInput, setHeightCmInput] = useState<string>('175');
+  const [heightFtInput, setHeightFtInput] = useState<string>(() =>
+    String(cmToFeetInches(175).feet)
+  );
+  const [heightInInput, setHeightInInput] = useState<string>(() =>
+    String(cmToFeetInches(175).inches)
+  );
   const [activityMultiplier, setActivityMultiplier] = useState<number>(1.55);
   const [goalDeltaKcal, setGoalDeltaKcal] = useState<number>(-300);
   const [proteinPerKg, setProteinPerKg] = useState<number>(2.0);
@@ -154,7 +205,8 @@ export function GoalsCalculatorForm() {
         setHasSavedGoals(true);
         setLastCheckInAt(goals.lastCheckInAt);
         setTargetMode(goals.targetMode ?? 'calculator');
-        setWeightUnit(goals.weightUnit ?? 'kg');
+        const resolvedUnit = resolveUnitSystem(goals);
+        setUnitSystem(resolvedUnit);
 
         const loadedActive: DailyMacroTargets = {
           calories: goals.dailyCalories,
@@ -164,15 +216,24 @@ export function GoalsCalculatorForm() {
           fiberG: goals.fiberG,
         };
 
+        const loadedWeightKg = goals.profile?.weightKg ?? 75;
+        const loadedHeightCm = goals.profile?.heightCm ?? 175;
+
         if (goals.profile) {
           const p = goals.profile;
           setSex(p.sex ?? 'male');
           setAge(p.age ?? 30);
-          setWeightKg(p.weightKg ?? 75);
-          setHeightCm(p.heightCm ?? 175);
+          setWeightKg(loadedWeightKg);
+          setHeightCm(loadedHeightCm);
           setActivityMultiplier(p.activityMultiplier ?? 1.55);
           setProteinPerKg(p.proteinPerKg ?? 2.0);
         }
+
+        setWeightInput(formatWeightInput(loadedWeightKg, resolvedUnit));
+        setHeightCmInput(formatHeightCmInput(loadedHeightCm));
+        const { feet, inches } = cmToFeetInches(loadedHeightCm);
+        setHeightFtInput(loadedHeightCm > 0 ? String(feet) : '');
+        setHeightInInput(loadedHeightCm > 0 ? String(inches) : '');
 
         const resolvedDelta =
           goals.goalDeltaKcal ?? goals.profile?.goalDeltaKcal ?? 0;
@@ -255,6 +316,79 @@ export function GoalsCalculatorForm() {
       calculatedTargets.carbsG !== effectiveTargets.carbsG ||
       calculatedTargets.fatG !== effectiveTargets.fatG ||
       calculatedTargets.fiberG !== effectiveTargets.fiberG);
+
+  const handleUnitSystemChange = (nextUnitSystem: UnitSystem) => {
+    if (nextUnitSystem === unitSystem) return;
+    setUnitSystem(nextUnitSystem);
+    setWeightInput(formatWeightInput(weightKg, nextUnitSystem));
+    if (nextUnitSystem === 'imperial') {
+      const { feet, inches } = cmToFeetInches(heightCm);
+      setHeightFtInput(heightCm > 0 ? String(feet) : '');
+      setHeightInInput(heightCm > 0 ? String(inches) : '');
+    } else {
+      setHeightCmInput(formatHeightCmInput(heightCm));
+    }
+    triggerHaptic(6);
+  };
+
+  const handleWeightInputChange = (raw: string) => {
+    setWeightInput(raw);
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setWeightKg(0);
+      return;
+    }
+    const nextKg =
+      unitSystem === 'imperial'
+        ? Number(lbToKg(parsed).toFixed(2))
+        : Number(parsed.toFixed(2));
+    setWeightKg(nextKg);
+  };
+
+  const handleHeightCmChange = (raw: string) => {
+    setHeightCmInput(raw);
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setHeightCm(0);
+      return;
+    }
+    setHeightCm(Number(parsed.toFixed(1)));
+  };
+
+  const handleImperialHeightChange = (rawFt: string, rawIn: string) => {
+    setHeightFtInput(rawFt);
+    setHeightInInput(rawIn);
+    if (rawFt.trim() === '' && rawIn.trim() === '') {
+      setHeightCm(0);
+      return;
+    }
+    const ft = parseInt(rawFt, 10);
+    const inc = parseFloat(rawIn);
+    const safeFt = Number.isFinite(ft) ? Math.max(0, ft) : 0;
+    const safeInc = Number.isFinite(inc) ? Math.max(0, inc) : 0;
+    setHeightCm(Number(feetInchesToCm(safeFt, safeInc).toFixed(1)));
+  };
+
+  const handleImperialHeightBlur = () => {
+    setTouched((prev) => ({ ...prev, heightCm: true }));
+    const parsedIn = parseFloat(heightInInput);
+    if (Number.isFinite(parsedIn) && parsedIn >= 12 && heightCm > 0) {
+      const normalized = cmToFeetInches(heightCm);
+      setHeightFtInput(String(normalized.feet));
+      setHeightInInput(String(normalized.inches));
+    }
+  };
+
+  const ageOutOfRange = Boolean(touched.age && (age < 12 || age > 120));
+  const weightOutOfRange = Boolean(
+    touched.weightKg && (weightKg < 30 || weightKg > 300)
+  );
+  const heightOutOfRange = Boolean(
+    touched.heightCm && (heightCm < 100 || heightCm > 250)
+  );
+  const proteinOutOfRange = Boolean(
+    touched.proteinPerKg && (proteinPerKg < 1.0 || proteinPerKg > 3.5)
+  );
 
   const handleModeSwitch = (nextMode: 'calculator' | 'custom') => {
     if (nextMode === targetMode) return;
@@ -356,6 +490,7 @@ export function GoalsCalculatorForm() {
     try {
       const existing = await db.userGoals.get('active');
       const profile: UserProfile = {
+        ...(existing?.profile ?? {}),
         sex,
         age,
         weightKg,
@@ -382,6 +517,7 @@ export function GoalsCalculatorForm() {
         mealSlots: existing?.mealSlots ?? [],
         targetMode,
         goalDeltaKcal,
+        unitSystem,
         weightUnit,
         weeklyCyclingEnabled,
         weeklySchedule: scheduleToSave,
@@ -542,9 +678,9 @@ export function GoalsCalculatorForm() {
       </div>
 
       <form onSubmit={handleSave} className="space-y-4">
-        {/* Shared Preferences: Goal Rate (both modes) + Weight Display Unit */}
+        {/* Shared Preferences: Goal Rate (both modes) + Unit System */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 bg-surface-sub/60 border border-border/40 rounded-2xl p-3.5">
-          <div className="sm:col-span-8 space-y-2">
+          <div className="sm:col-span-7 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="goals-rate-delta"
@@ -594,46 +730,19 @@ export function GoalsCalculatorForm() {
             </div>
           </div>
 
-          <div className="sm:col-span-4 space-y-2">
+          <div className="sm:col-span-5 space-y-2">
             <span className="block text-xs font-medium text-muted-foreground">
-              Display Unit
+              Unit System
             </span>
-            <div
+            <SegmentedControl
               role="group"
-              aria-label="Display unit"
-              className="inline-flex w-full p-1 rounded-xl bg-card border border-border/50"
-            >
-              <button
-                type="button"
-                aria-pressed={weightUnit === 'kg'}
-                onClick={() => {
-                  setWeightUnit('kg');
-                  triggerHaptic(6);
-                }}
-                className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  weightUnit === 'kg'
-                    ? 'bg-foreground text-background'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                kg
-              </button>
-              <button
-                type="button"
-                aria-pressed={weightUnit === 'lb'}
-                onClick={() => {
-                  setWeightUnit('lb');
-                  triggerHaptic(6);
-                }}
-                className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  weightUnit === 'lb'
-                    ? 'bg-foreground text-background'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                lb
-              </button>
-            </div>
+              ariaLabel="Unit system"
+              value={unitSystem}
+              onChange={handleUnitSystemChange}
+              className="w-full p-1 bg-card border border-border/50"
+              buttonClassName="flex-1 px-2.5 py-1.5 text-xs"
+              options={UNIT_SYSTEM_OPTIONS}
+            />
           </div>
         </div>
 
@@ -670,19 +779,24 @@ export function GoalsCalculatorForm() {
                 </label>
                 <input
                   id="goals-age"
-                  aria-label="Age"
                   type="number"
+                  inputMode="numeric"
                   min={12}
                   max={120}
                   value={age || ''}
+                  aria-invalid={ageOutOfRange}
+                  aria-describedby={ageOutOfRange ? 'goals-age-error' : undefined}
                   onChange={(e) =>
                     setAge(Math.max(1, parseInt(e.target.value, 10) || 0))
                   }
                   onBlur={() => setTouched((prev) => ({ ...prev, age: true }))}
                   className="w-full h-10 px-3.5 text-base sm:text-sm tabular-nums rounded-xl bg-surface-sub focus:outline-none focus:ring-2 focus:ring-ring text-foreground transition-shadow"
                 />
-                {touched.age && (age < 12 || age > 120) && (
-                  <p className="text-[11px] text-[var(--neutral-over)] mt-1">
+                {ageOutOfRange && (
+                  <p
+                    id="goals-age-error"
+                    className="text-[11px] text-[var(--neutral-over)] mt-1"
+                  >
                     Typical adult range: 12–120 years.
                   </p>
                 )}
@@ -693,59 +807,144 @@ export function GoalsCalculatorForm() {
                   htmlFor="goals-weight"
                   className="block text-xs font-medium text-muted-foreground mb-1.5"
                 >
-                  Weight (kg)
+                  Weight ({weightUnit})
                 </label>
                 <input
                   id="goals-weight"
-                  aria-label="Weight"
                   type="number"
-                  step="0.5"
-                  min={30}
-                  max={300}
-                  value={weightKg || ''}
-                  onChange={(e) =>
-                    setWeightKg(Math.max(1, parseFloat(e.target.value) || 0))
-                  }
+                  inputMode="decimal"
+                  step="any"
+                  min={unitSystem === 'imperial' ? 66.1 : 30}
+                  max={unitSystem === 'imperial' ? 661.4 : 300}
+                  value={weightInput}
+                  aria-invalid={weightOutOfRange}
+                  aria-describedby={weightOutOfRange ? 'goals-weight-error' : undefined}
+                  onChange={(e) => handleWeightInputChange(e.target.value)}
                   onBlur={() =>
                     setTouched((prev) => ({ ...prev, weightKg: true }))
                   }
                   className="w-full h-10 px-3.5 text-base sm:text-sm tabular-nums rounded-xl bg-surface-sub focus:outline-none focus:ring-2 focus:ring-ring text-foreground transition-shadow"
                 />
-                {touched.weightKg && (weightKg < 30 || weightKg > 300) && (
-                  <p className="text-[11px] text-[var(--neutral-over)] mt-1">
-                    Typical range: 30–300 kg.
+                {weightOutOfRange && (
+                  <p
+                    id="goals-weight-error"
+                    className="text-[11px] text-[var(--neutral-over)] mt-1"
+                  >
+                    {unitSystem === 'imperial'
+                      ? 'Typical range: 66.1–661.4 lb.'
+                      : 'Typical range: 30–300 kg.'}
                   </p>
                 )}
               </div>
 
-              <div>
-                <label
-                  htmlFor="goals-height"
-                  className="block text-xs font-medium text-muted-foreground mb-1.5"
-                >
-                  Height (cm)
-                </label>
-                <input
-                  id="goals-height"
-                  aria-label="Height"
-                  type="number"
-                  min={100}
-                  max={250}
-                  value={heightCm || ''}
-                  onChange={(e) =>
-                    setHeightCm(Math.max(1, parseInt(e.target.value, 10) || 0))
-                  }
-                  onBlur={() =>
-                    setTouched((prev) => ({ ...prev, heightCm: true }))
-                  }
-                  className="w-full h-10 px-3.5 text-base sm:text-sm tabular-nums rounded-xl bg-surface-sub focus:outline-none focus:ring-2 focus:ring-ring text-foreground transition-shadow"
-                />
-                {touched.heightCm && (heightCm < 100 || heightCm > 250) && (
-                  <p className="text-[11px] text-[var(--neutral-over)] mt-1">
-                    Typical range: 100–250 cm.
-                  </p>
-                )}
-              </div>
+              {unitSystem === 'metric' ? (
+                <div>
+                  <label
+                    htmlFor="goals-height"
+                    className="block text-xs font-medium text-muted-foreground mb-1.5"
+                  >
+                    Height (cm)
+                  </label>
+                  <input
+                    id="goals-height"
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min={100}
+                    max={250}
+                    value={heightCmInput}
+                    aria-invalid={heightOutOfRange}
+                    aria-describedby={heightOutOfRange ? 'goals-height-error' : undefined}
+                    onChange={(e) => handleHeightCmChange(e.target.value)}
+                    onBlur={() =>
+                      setTouched((prev) => ({ ...prev, heightCm: true }))
+                    }
+                    className="w-full h-10 px-3.5 text-base sm:text-sm tabular-nums rounded-xl bg-surface-sub focus:outline-none focus:ring-2 focus:ring-ring text-foreground transition-shadow"
+                  />
+                  {heightOutOfRange && (
+                    <p
+                      id="goals-height-error"
+                      className="text-[11px] text-[var(--neutral-over)] mt-1"
+                    >
+                      Typical range: 100–250 cm.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <fieldset className="min-w-0">
+                  <legend className="block text-xs font-medium text-muted-foreground mb-1.5">
+                    Height (ft / in)
+                  </legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="relative flex items-center">
+                      <label htmlFor="goals-height-ft" className="sr-only">
+                        Height (ft)
+                      </label>
+                      <input
+                        id="goals-height-ft"
+                        type="number"
+                        inputMode="numeric"
+                        step={1}
+                        min={3}
+                        max={8}
+                        value={heightFtInput}
+                        aria-invalid={heightOutOfRange}
+                        aria-describedby={
+                          heightOutOfRange ? 'goals-height-error' : undefined
+                        }
+                        onChange={(e) =>
+                          handleImperialHeightChange(e.target.value, heightInInput)
+                        }
+                        onBlur={handleImperialHeightBlur}
+                        className="w-full h-10 pl-3 pr-7 text-base sm:text-sm tabular-nums rounded-xl bg-surface-sub focus:outline-none focus:ring-2 focus:ring-ring text-foreground transition-shadow"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2.5 text-xs font-medium text-muted-foreground"
+                      >
+                        ft
+                      </span>
+                    </div>
+                    <div className="relative flex items-center">
+                      <label htmlFor="goals-height-in" className="sr-only">
+                        Height (in)
+                      </label>
+                      <input
+                        id="goals-height-in"
+                        type="number"
+                        inputMode="numeric"
+                        step={1}
+                        min={0}
+                        max={11}
+                        value={heightInInput}
+                        aria-invalid={heightOutOfRange}
+                        aria-describedby={
+                          heightOutOfRange ? 'goals-height-error' : undefined
+                        }
+                        onChange={(e) =>
+                          handleImperialHeightChange(heightFtInput, e.target.value)
+                        }
+                        onBlur={handleImperialHeightBlur}
+                        className="w-full h-10 pl-3 pr-7 text-base sm:text-sm tabular-nums rounded-xl bg-surface-sub focus:outline-none focus:ring-2 focus:ring-ring text-foreground transition-shadow"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2.5 text-xs font-medium text-muted-foreground"
+                      >
+                        in
+                      </span>
+                    </div>
+                  </div>
+                  {heightOutOfRange && (
+                    <p
+                      id="goals-height-error"
+                      className="text-[11px] text-[var(--neutral-over)] mt-1"
+                    >
+                      Typical range: 3 ft 3 in–8 ft 2 in.
+                    </p>
+                  )}
+                </fieldset>
+              )}
             </div>
 
             {/* Activity & Protein Ratio */}
@@ -784,16 +983,23 @@ export function GoalsCalculatorForm() {
                   </label>
                   <span className="text-xs text-muted-foreground tabular-nums">
                     {proteinPerKg.toFixed(1)} g/kg
+                    {unitSystem === 'imperial' && (
+                      <span> · {(proteinPerKg / KG_TO_LB).toFixed(2)} g/lb</span>
+                    )}
                   </span>
                 </div>
                 <input
                   id="goals-protein-per-kg"
-                  aria-label="Protein per kg"
                   type="number"
+                  inputMode="decimal"
                   step="0.1"
                   min={1.0}
                   max={3.5}
                   value={proteinPerKg || ''}
+                  aria-invalid={proteinOutOfRange}
+                  aria-describedby={
+                    proteinOutOfRange ? 'goals-protein-error' : undefined
+                  }
                   onChange={(e) =>
                     setProteinPerKg(
                       Math.max(0.5, parseFloat(e.target.value) || 0)
@@ -804,12 +1010,14 @@ export function GoalsCalculatorForm() {
                   }
                   className="w-full h-10 px-3.5 text-base sm:text-sm tabular-nums rounded-xl bg-surface-sub focus:outline-none focus:ring-2 focus:ring-ring text-foreground transition-shadow"
                 />
-                {touched.proteinPerKg &&
-                  (proteinPerKg < 1.0 || proteinPerKg > 3.5) && (
-                    <p className="text-[11px] text-[var(--neutral-over)] mt-1">
-                      Recommended protein calibration band: 1.0–3.5 g/kg.
-                    </p>
-                  )}
+                {proteinOutOfRange && (
+                  <p
+                    id="goals-protein-error"
+                    className="text-[11px] text-[var(--neutral-over)] mt-1"
+                  >
+                    Recommended protein calibration band: 1.0–3.5 g/kg.
+                  </p>
+                )}
               </div>
             </div>
 

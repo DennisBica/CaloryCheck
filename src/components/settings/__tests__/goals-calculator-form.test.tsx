@@ -110,8 +110,8 @@ describe('GoalsCalculatorForm', () => {
       expect(screen.getByText(/2,350 kcal/i)).toBeInTheDocument();
     });
 
-    // Toggle Weight Display Unit to lb
-    fireEvent.click(screen.getByRole('button', { name: /^lb$/i }));
+    // Toggle Unit System to Imperial (lb / ft·in)
+    fireEvent.click(screen.getByRole('button', { name: /imperial/i }));
 
     // Save preferences without clicking Recalculate
     fireEvent.click(screen.getByRole('button', { name: /save nutrition goals/i }));
@@ -119,6 +119,7 @@ describe('GoalsCalculatorForm', () => {
     await waitFor(async () => {
       const saved = await db.userGoals.get('active');
       expect(saved?.weightUnit).toBe('lb');
+      expect(saved?.unitSystem).toBe('imperial');
       expect(saved?.dailyCalories).toBe(2350);
       expect(saved?.proteinG).toBe(175);
       expect(saved?.carbsG).toBe(255);
@@ -389,6 +390,91 @@ describe('GoalsCalculatorForm', () => {
       expect(saved?.carbsG).toBe(expectedAvg.carbsG);
       expect(saved?.fatG).toBe(expectedAvg.fatG);
       expect(saved?.fiberG).toBe(expectedAvg.fiberG);
+    });
+  });
+
+  it('toggles Metric <-> Imperial with converted Weight (lb) and Height (ft + in), updates validation hints, and saves canonical metric values', async () => {
+    render(<GoalsCalculatorForm />);
+
+    // Default Metric mode: Weight (kg) = 75, Height (cm) = 175
+    expect(screen.getByLabelText(/weight \(kg\)/i)).toHaveValue(75);
+    expect(screen.getByLabelText(/height \(cm\)/i)).toHaveValue(175);
+
+    // Switch to Imperial
+    fireEvent.click(screen.getByRole('button', { name: /imperial/i }));
+
+    // Weight switches to lb with converted value (75 kg ≈ 165.3 lb)
+    const weightLbInput = screen.getByLabelText(/weight \(lb\)/i);
+    expect(weightLbInput).toHaveValue(165.3);
+
+    // Height switches from single cm input to dual ft + in inputs (175 cm -> 5 ft 9 in)
+    expect(screen.queryByLabelText(/height \(cm\)/i)).not.toBeInTheDocument();
+    const heightFtInput = screen.getByLabelText(/height \(ft\)/i);
+    const heightInInput = screen.getByLabelText(/height \(in\)/i);
+    expect(heightFtInput).toHaveValue(5);
+    expect(heightInInput).toHaveValue(9);
+
+    // Trigger Imperial out-of-range validation hints on blur
+    fireEvent.change(weightLbInput, { target: { value: '40' } });
+    fireEvent.blur(weightLbInput);
+    expect(screen.getByText(/66\.1–661\.4 lb/i)).toBeInTheDocument();
+
+    fireEvent.change(heightFtInput, { target: { value: '2' } });
+    fireEvent.change(heightInInput, { target: { value: '0' } });
+    fireEvent.blur(heightInInput);
+    expect(screen.getByText(/3 ft 3 in–8 ft 2 in/i)).toBeInTheDocument();
+
+    // Enter valid Imperial values: 154.32 lb (≈ 70 kg) and 5 ft 10 in (≈ 177.8 cm)
+    fireEvent.change(weightLbInput, { target: { value: '154.32' } });
+    fireEvent.change(heightFtInput, { target: { value: '5' } });
+    fireEvent.change(heightInInput, { target: { value: '10' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /save nutrition goals/i }));
+
+    await waitFor(async () => {
+      const saved = await db.userGoals.get('active');
+      expect(saved).toBeDefined();
+      expect(saved?.unitSystem).toBe('imperial');
+      expect(saved?.weightUnit).toBe('lb');
+      expect(saved?.profile?.weightKg).toBeCloseTo(70, 1);
+      expect(saved?.profile?.heightCm).toBeCloseTo(177.8, 1);
+    });
+
+    // Switch back to Metric and verify single cm input returns with canonical values
+    fireEvent.click(screen.getByRole('button', { name: /metric/i }));
+    expect(screen.getByLabelText(/weight \(kg\)/i)).toHaveValue(70);
+    expect(screen.getByLabelText(/height \(cm\)/i)).toHaveValue(177.8);
+  });
+
+  it('loads legacy v0.2.x weightUnit="lb" goals into Imperial mode automatically', async () => {
+    await db.userGoals.put({
+      id: 'active',
+      dailyCalories: 2200,
+      proteinG: 165,
+      carbsG: 225,
+      fatG: 70,
+      fiberG: 30,
+      micronutrientTargets: { ...DEFAULT_RDA_MICROS },
+      mealSlots: [],
+      weightUnit: 'lb',
+      profile: {
+        sex: 'male',
+        age: 32,
+        weightKg: 70,
+        heightCm: 177.8,
+        activityMultiplier: 1.55,
+        goalDeltaKcal: 0,
+        proteinPerKg: 2.0,
+      },
+      updatedAt: Date.now(),
+    });
+
+    render(<GoalsCalculatorForm />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/weight \(lb\)/i)).toHaveValue(154.3);
+      expect(screen.getByLabelText(/height \(ft\)/i)).toHaveValue(5);
+      expect(screen.getByLabelText(/height \(in\)/i)).toHaveValue(10);
     });
   });
 });

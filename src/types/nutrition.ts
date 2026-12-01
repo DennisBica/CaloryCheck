@@ -171,6 +171,8 @@ export interface MealSlotConfig {
   weightPct: number;
 }
 
+export type UnitSystem = 'metric' | 'imperial';
+
 export interface UserProfile {
   sex: 'male' | 'female';
   age: number;
@@ -179,6 +181,9 @@ export interface UserProfile {
   activityMultiplier: number;
   goalDeltaKcal: number;
   proteinPerKg: number;
+  dietaryPreferences?: string[];
+  allergies?: string[];
+  dietaryNote?: string;
 }
 
 export interface UserGoals {
@@ -195,6 +200,9 @@ export interface UserGoals {
   weeklyCyclingEnabled?: boolean;
   weeklySchedule?: Record<WeekdayKey, DailyMacroTargets>;
   weightUnit?: 'kg' | 'lb';
+  unitSystem?: UnitSystem;
+  onboardingCompletedAt?: number;
+  onboardingDismissedAt?: number;
   lastCheckInAt?: number;
   lastCheckInDismissedAt?: number;
   profile?: UserProfile;
