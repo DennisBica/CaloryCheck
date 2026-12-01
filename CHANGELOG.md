@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3.1] - 2026-12-02
+
+### Added
+- **Rust-WASM FTS5 Candidate Ranker (`tools/fts-ranker` → `public/wasm/fts-ranker.wasm`)**:
+  - Profiled openCalory end-to-end with `fast-anything` (`v0.9.0`), identifying `src/lib/foods/fts-query.ts` (`rankCandidates` / `scoreCandidate` / `bestTokenMatchScore` / `damerauLevenshtein` / `normalizeForScoring`) as the primary JavaScript CPU hotspot (**75.2%** of the cross-app compute suite and **16.0%** of total wall time — >80% of user-space JS — across 500 real 130,362-food SQLite searches).
+  - Ported candidate scoring, NFKD Unicode normalization, 3-row bounded Optimal String Alignment (Damerau-Levenshtein), and stable tie-breaking to a portable zero-dependency Rust WebAssembly crate (`tools/fts-ranker`, `wasm32-unknown-unknown`) compiled to `public/wasm/fts-ranker.wasm` (~199 KB).
+  - Added an environment-agnostic binary linear-memory bridge (`src/lib/foods/fts-ranker-wasm.ts`) with zero `node:*` imports, encoding only the 7 scoring fields directly into WASM memory and returning original `CatalogFoodRow` references—delivering **8.08× faster `rankCandidates`** (`10.47 ms → 1.30 ms/call`) and **15.1% faster end-to-end 130k-food search** (`8.50 ms → 7.22 ms/query`) on Node.js V8 (**6.65×** on Bun JSC), with **100% parity** across 120 recorded real calls and transparent automatic fallback to `rankCandidatesJs`.
+  - Added `scripts/build-fts-ranker-wasm.mjs` (`npm run rust:fts-ranker`), Rust unit tests (`cargo test --manifest-path tools/fts-ranker/Cargo.toml`), and a Vitest parity & edge-case suite (`src/lib/foods/__tests__/fts-ranker-wasm.test.ts`).
+
+### Fixed
+- **AI Streaming & Timeout Watchdog Overhaul ([#10](https://github.com/NathanP278/openCalory/pull/10))**:
+  - Implemented a two-limit timeout watchdog with env overrides, raised AI route `maxDuration` to 240s with `X-AI-Timeout-Ms` headers and keepalive events, aligned client meal-scan timeouts with server deadlines (stopping redundant retries on HTTP `504`), and mapped buffered timeouts to `504` with a shared overall deadline across fallbacks.
+
+### Changed
+- **Unified Browser Worker + Server Acceleration**:
+  - Wired `fts-ranker.wasm` initialization into both the browser OPFS Web Worker (`src/lib/foods/catalog-worker.ts`) and Next.js server catalog (`src/lib/foods/server-catalog.ts`), and materialized candidate arrays at both call sites.
+  - Updated `next.config.ts` (`outputFileTracingIncludes`) to trace `./public/wasm/fts-ranker.wasm` into `/api/foods/search` for Vercel serverless deployments (zero native toolchain required on Vercel or multi-arch Alpine Docker).
+  - Bumped PWA Service Worker (`public/sw.js`) to `opencalory-v6`, precaching `/wasm/fts-ranker.wasm` Cache-first alongside `/wasm/sqlite3.wasm` and `/wasm/catalog-worker.js` for zero-network offline reloads, and extended `scripts/verify-catalog-worker-build.mjs` to verify `fts-ranker.wasm` on every production build.
+
+### Documentation
+- Added the `v0.3.1` Rust-WASM FTS ranker design specification (`docs/superpowers/specs/2026-12-02-rust-wasm-fts-ranker-design.md`) and crate documentation (`tools/fts-ranker/README.md`).
+- Updated `README.md`, `CONTRIBUTING.md`, `package.json` (`0.3.1`), `package-lock.json`, and `CHANGELOG.md` with profiling findings, Rust-WASM architecture, and build/test workflows.
+
 ## [v0.3.0] - 2026-12-01
 
 ### Added
