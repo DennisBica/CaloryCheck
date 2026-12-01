@@ -661,7 +661,8 @@ async function executeCandidateCompletion(
   config: ServerAiConfig,
   messages: unknown[],
   options?: CallVisionOptions,
-  allowTransientRetry: boolean = config.candidates.length === 1
+  allowTransientRetry: boolean = config.candidates.length === 1,
+  requestDeadlineAt?: number
 ): Promise<string> {
   const startedAt = Date.now();
   const isStreamMode = options?.stream === true;
@@ -672,7 +673,8 @@ async function executeCandidateCompletion(
   const inactivityTimeoutMs = options?.stallTimeoutMs ?? envInactivityMs;
   const explicitInitialTimeoutMs = options?.initialTimeoutMs;
   const attemptLabel = formatDiagnosticAttempt(candidate, config);
-  const getRemainingBudgetMs = (): number => overallTimeoutMs - (Date.now() - startedAt);
+  const effectiveDeadlineAt = requestDeadlineAt ?? startedAt + overallTimeoutMs;
+  const getRemainingBudgetMs = (): number => effectiveDeadlineAt - Date.now();
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -707,27 +709,20 @@ async function executeCandidateCompletion(
       payload.stream = true;
     }
 
-    let watchdog: StreamWatchdog | null = null;
-    let requestSignal: AbortSignal;
-
     const remainingBudgetMs = getRemainingBudgetMs();
     if (remainingBudgetMs <= 0) {
       throw new AiServiceError('AI request exceeded maximum duration', 504);
     }
 
-    if (isStreamMode && flags.useStream) {
-      watchdog = createStreamWatchdog({
-        ...(explicitInitialTimeoutMs !== undefined
-          ? { initialTimeoutMs: Math.min(explicitInitialTimeoutMs, remainingBudgetMs) }
-          : {}),
-        stallTimeoutMs: Math.min(inactivityTimeoutMs, remainingBudgetMs),
-        hardCapMs: remainingBudgetMs,
-        externalSignal: options?.signal,
-      });
-      requestSignal = watchdog.signal;
-    } else {
-      requestSignal = buildAbortSignal(remainingBudgetMs, options?.signal);
-    }
+    const watchdog = createStreamWatchdog({
+      ...(isStreamMode && flags.useStream && explicitInitialTimeoutMs !== undefined
+        ? { initialTimeoutMs: Math.min(explicitInitialTimeoutMs, remainingBudgetMs) }
+        : {}),
+      stallTimeoutMs: Math.min(inactivityTimeoutMs, remainingBudgetMs),
+      hardCapMs: remainingBudgetMs,
+      externalSignal: options?.signal,
+    });
+    const requestSignal = watchdog.signal;
 
     try {
       const response = await fetch(endpoint, {
@@ -1062,6 +1057,10 @@ export async function callVisionChatCompletionWithMeta(
     );
   }
 
+  const requestStartedAt = Date.now();
+  const overallTimeoutMs = options?.timeoutMs ?? getServerAiTimeouts().overallTimeoutMs;
+  const requestDeadlineAt = requestStartedAt + overallTimeoutMs;
+
   const endpoint = normalizeChatEndpoint(config.baseUrl);
   const pingTimeoutMs = options?.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS;
   const shouldPing = !options?.skipPing && config.candidates.length > 1;
@@ -1096,6 +1095,10 @@ export async function callVisionChatCompletionWithMeta(
 
   let lastError: AiServiceError | null = null;
   for (let i = 0; i < uniqueOrdered.length; i++) {
+    if (Date.now() >= requestDeadlineAt) {
+      lastError ??= new AiServiceError('AI request exceeded maximum duration', 504);
+      break;
+    }
     const candidate = uniqueOrdered[i];
     const isLastCandidate = i === uniqueOrdered.length - 1;
 
@@ -1106,7 +1109,8 @@ export async function callVisionChatCompletionWithMeta(
         config,
         messages,
         options,
-        isLastCandidate
+        isLastCandidate,
+        requestDeadlineAt
       );
       setCandidateHealth(endpoint, candidate, true);
       return {
@@ -1128,6 +1132,13 @@ export async function callVisionChatCompletionWithMeta(
         const rawMsg = err instanceof Error ? err.message : String(err);
         const safeMsg = sanitizeError(rawMsg, config.apiKeys, config.customHeaders);
         lastError = new AiServiceError(`AI completion request failed: ${safeMsg}`, 502);
+      }
+
+      const isOverallBudgetExhausted =
+        Date.now() >= requestDeadlineAt ||
+        (lastError.status === 504 && lastError.message.includes('maximum duration'));
+      if (isOverallBudgetExhausted) {
+        throw lastError;
       }
     }
   }

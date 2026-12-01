@@ -1503,6 +1503,145 @@ describe('Task 9: OpenAI-Compatible Client Helper', () => {
       vi.useRealTimers();
     }
   });
+
+  it('rejects buffered/non-streaming overall timeout with AiServiceError(504) instead of 502 and does not retry', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'qwen-buffered-only';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+
+      const mockFetch = vi.fn().mockImplementation(
+        (_url: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            const sig = init?.signal;
+            if (sig?.aborted) {
+              reject(sig.reason ?? new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            sig?.addEventListener(
+              'abort',
+              () => reject(sig.reason ?? new DOMException('Aborted', 'AbortError')),
+              { once: true }
+            );
+          })
+      );
+      vi.stubGlobal('fetch', mockFetch);
+
+      let caughtError: unknown = null;
+      const promise = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'nutrition label image' }],
+        { stream: false }
+      ).catch((err) => {
+        caughtError = err;
+      });
+
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(caughtError).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await promise;
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(caughtError).toBeInstanceOf(AiServiceError);
+      expect((caughtError as AiServiceError).status).toBe(504);
+      expect((caughtError as AiServiceError).message).toMatch(/maximum duration/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares the single 240s overall deadline across multi-candidate fallbacks instead of resetting per candidate', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'model-primary';
+      process.env.AI_FALLBACK_MODELS = 'model-fallback';
+      delete process.env.AI_OVERALL_TIMEOUT_MS;
+
+      // Case 1: Candidate 1 consumes the full 240s budget -> candidate 2 must NOT run
+      const calls1: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(
+          (_url: unknown, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              const body = JSON.parse(init?.body as string) as { model: string };
+              calls1.push(body.model);
+              const sig = init?.signal;
+              sig?.addEventListener(
+                'abort',
+                () => reject(sig.reason ?? new DOMException('Aborted', 'AbortError')),
+                { once: true }
+              );
+            })
+        )
+      );
+
+      let caught1: unknown = null;
+      const p1 = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'meal' }],
+        { stream: true, skipPing: true }
+      ).catch((err) => {
+        caught1 = err;
+      });
+
+      await vi.advanceTimersByTimeAsync(240_000);
+      await p1;
+
+      expect(calls1).toEqual(['model-primary']);
+      expect(caught1).toBeInstanceOf(AiServiceError);
+      expect((caught1 as AiServiceError).status).toBe(504);
+      expect((caught1 as AiServiceError).message).toMatch(/maximum duration/i);
+
+      // Case 2: Candidate 1 fails with 503 after 100s -> candidate 2 only gets remaining 140s
+      clearAiRuntimeCaches();
+      const calls2: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(
+          (_url: unknown, init?: RequestInit) =>
+            new Promise<Response>((resolve, reject) => {
+              const body = JSON.parse(init?.body as string) as { model: string };
+              calls2.push(body.model);
+              if (body.model === 'model-primary') {
+                setTimeout(() => resolve(new Response('busy', { status: 503 })), 100_000);
+                return;
+              }
+              const sig = init?.signal;
+              sig?.addEventListener(
+                'abort',
+                () => reject(sig.reason ?? new DOMException('Aborted', 'AbortError')),
+                { once: true }
+              );
+            })
+        )
+      );
+
+      let caught2: unknown = null;
+      const p2 = callVisionChatCompletionWithMeta(
+        [{ role: 'user', content: 'meal 2' }],
+        { stream: true, skipPing: true }
+      ).catch((err) => {
+        caught2 = err;
+      });
+
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(caught2).toBeNull();
+      expect(calls2).toEqual(['model-primary', 'model-fallback']);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await p2;
+
+      expect(caught2).toBeInstanceOf(AiServiceError);
+      expect((caught2 as AiServiceError).status).toBe(504);
+      expect((caught2 as AiServiceError).message).toMatch(/maximum duration/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Task 9: Route Handlers', () => {

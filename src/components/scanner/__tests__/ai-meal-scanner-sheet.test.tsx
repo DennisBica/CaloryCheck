@@ -1419,11 +1419,13 @@ describe('Task 10: AI Meal Scanner Sheet & HITL Review', () => {
       await p2;
     } finally {
       vi.useRealTimers();
-      process.env.AI_BASE_URL = prevEnv.AI_BASE_URL;
-      process.env.AI_API_KEY = prevEnv.AI_API_KEY;
-      process.env.AI_MODEL = prevEnv.AI_MODEL;
-      process.env.SYNC_ACCESS_KEY = prevEnv.SYNC_ACCESS_KEY;
-      process.env.AI_OVERALL_TIMEOUT_MS = prevEnv.AI_OVERALL_TIMEOUT_MS;
+      for (const [key, value] of Object.entries(prevEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
     }
   });
 
