@@ -713,7 +713,6 @@ export default function HomePage() {
                 <DiaryEntriesView
                   entries={sortedLogs}
                   viewMode={diaryViewMode}
-                  onViewModeChange={setDiaryViewMode}
                   onAddForMeal={(mealId) => openSheet('search', mealId)}
                   renderEntry={(log, idx, { showMealPill }) => {
                     const entryTime = formatEntryTime(log.createdAt);

@@ -579,7 +579,10 @@ function EditLogEntryContent({
       const updated: FoodLogEntry = {
         id: entry.id,
         date: logDate.trim() || entry.date,
-        mealSlot: mealSlot === 'log' ? 'log' : resolveNewMealSlot(mealSlot),
+        mealSlot:
+          mealSlot.trim().toLowerCase() === 'log'
+            ? 'log'
+            : resolveNewMealSlot(mealSlot),
         foodId: entry.foodId,
         name: directMacroEdit ? directName.trim() || entry.name : entry.name,
         source: entry.source,

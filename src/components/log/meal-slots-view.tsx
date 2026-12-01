@@ -575,7 +575,6 @@ export function MealSlotsView() {
           <DiaryEntriesView
             entries={sortedLogs}
             viewMode={diaryViewMode}
-            onViewModeChange={setDiaryViewMode}
             onAddForMeal={(mealId) => openSheet('search', mealId)}
             isSelectMode={isSelectMode}
             renderEntry={(entry, idx, { showMealPill }) => {

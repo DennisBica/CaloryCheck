@@ -24,9 +24,123 @@ export interface CatalogAdapter {
 }
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 25_000;
+export const FIXED_CATALOG_TIMESTAMP = 1700000000000;
+
+const CATALOG_COMPILER_USER_AGENT =
+  'openCalory-CatalogCompiler/1.0 (+https://github.com/NathanP278/openCalory)';
 
 export const round2 = (val: number): number =>
   Math.round((val + Number.EPSILON) * 100) / 100;
+
+export function toFiniteNumber(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val.trim());
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+
+export function detectDelimiter(headerLine: string): ',' | ';' | '\t' {
+  let inQuotes = false;
+  let commas = 0;
+  let semicolons = 0;
+  let tabs = 0;
+
+  for (let i = 0; i < headerLine.length; i++) {
+    const ch = headerLine[i];
+    if (ch === '"') {
+      if (inQuotes && headerLine[i + 1] === '"') {
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === ',') commas++;
+      else if (ch === ';') semicolons++;
+      else if (ch === '\t') tabs++;
+    }
+  }
+
+  if (tabs > commas && tabs >= semicolons) return '\t';
+  if (semicolons > commas) return ';';
+  return ',';
+}
+
+/**
+ * RFC-4180 delimited parser supporting configurable or auto-detected delimiters
+ * (comma, semicolon, tab), quoted fields with embedded delimiters/newlines,
+ * escaped double-quotes (""), and UTF-8 BOM stripping.
+ */
+export function parseRfc4180Delimited(
+  text: string,
+  delimiter?: ',' | ';' | '\t'
+): string[][] {
+  const clean = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  if (!clean.trim()) return [];
+
+  const firstNewline = clean.search(/\r?\n/);
+  const headerSample = firstNewline === -1 ? clean : clean.slice(0, firstNewline);
+  const sep = delimiter ?? detectDelimiter(headerSample);
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+      continue;
+    }
+
+    if (ch === sep) {
+      row.push(field);
+      field = '';
+      continue;
+    }
+
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i++;
+      row.push(field);
+      if (row.some((c) => c.trim().length > 0)) {
+        rows.push(row);
+      }
+      row = [];
+      field = '';
+      continue;
+    }
+
+    field += ch;
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    if (row.some((c) => c.trim().length > 0)) {
+      rows.push(row);
+    }
+  }
+
+  return rows;
+}
 
 /**
  * Validates per-100g macro quality for compiler ingestion:
@@ -194,7 +308,7 @@ export async function downloadToCache(
     const response = await fetch(url, {
       signal: AbortSignal.timeout(timeoutMs),
       headers: {
-        'User-Agent': 'MacroAI-CatalogCompiler/1.0 (+https://github.com/opencalory)',
+        'User-Agent': CATALOG_COMPILER_USER_AGENT,
       },
     });
     if (!response.ok) {
@@ -238,7 +352,7 @@ export async function downloadStreamToCache(
     const response = await fetch(url, {
       signal: AbortSignal.timeout(timeoutMs),
       headers: {
-        'User-Agent': 'MacroAI-CatalogCompiler/1.0 (+https://github.com/opencalory)',
+        'User-Agent': CATALOG_COMPILER_USER_AGENT,
       },
     });
     if (!response.ok || !response.body) {

@@ -229,10 +229,6 @@ function areFoodGroupSetsCompatible(groupsA: Set<string>, groupsB: Set<string>):
   return false;
 }
 
-function areFoodGroupsCompatible(catA?: string, catB?: string): boolean {
-  return areFoodGroupSetsCompatible(extractFoodGroups(catA), extractFoodGroups(catB));
-}
-
 function extractCoreTokens(name: string, brand?: string): Set<string> {
   const canonical = buildCanonicalFoodKey(name, brand);
   const allTokens = canonical.split(' ').filter(Boolean);

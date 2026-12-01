@@ -417,12 +417,20 @@ describe('GoalsCalculatorForm', () => {
     // Trigger Imperial out-of-range validation hints on blur
     fireEvent.change(weightLbInput, { target: { value: '40' } });
     fireEvent.blur(weightLbInput);
-    expect(screen.getByText(/66\.1–661\.4 lb/i)).toBeInTheDocument();
+    expect(screen.getByText(/66\.2–661\.3 lb/i)).toBeInTheDocument();
+
+    // Advertised imperial lower bound stays within canonical metric range
+    fireEvent.change(weightLbInput, { target: { value: '66.2' } });
+    expect(screen.queryByText(/66\.2–661\.3 lb/i)).not.toBeInTheDocument();
 
     fireEvent.change(heightFtInput, { target: { value: '2' } });
     fireEvent.change(heightInInput, { target: { value: '0' } });
     fireEvent.blur(heightInInput);
-    expect(screen.getByText(/3 ft 3 in–8 ft 2 in/i)).toBeInTheDocument();
+    expect(screen.getByText(/3 ft 4 in–8 ft 2 in/i)).toBeInTheDocument();
+
+    fireEvent.change(heightFtInput, { target: { value: '3' } });
+    fireEvent.change(heightInInput, { target: { value: '4' } });
+    expect(screen.queryByText(/3 ft 4 in–8 ft 2 in/i)).not.toBeInTheDocument();
 
     // Enter valid Imperial values: 154.32 lb (≈ 70 kg) and 5 ft 10 in (≈ 177.8 cm)
     fireEvent.change(weightLbInput, { target: { value: '154.32' } });

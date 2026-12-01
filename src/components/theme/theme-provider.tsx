@@ -1,6 +1,12 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useSyncExternalStore,
+} from "react";
 
 export type Theme = "dark" | "light" | "system";
 export type ResolvedTheme = "dark" | "light";
@@ -16,6 +22,27 @@ const DEFAULT_THEME: Theme = "dark";
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+const themeListeners = new Set<() => void>();
+
+function notifyThemeListeners() {
+  for (const listener of themeListeners) {
+    listener();
+  }
+}
+
+function readStoredTheme(storageKey: string, fallback: Theme): Theme {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const saved = window.localStorage.getItem(storageKey);
+    if (saved === "dark" || saved === "light" || saved === "system") {
+      return saved;
+    }
+  } catch {
+    // localStorage unavailable
+  }
+  return fallback;
+}
+
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === "undefined" || !window.matchMedia) {
     return "dark";
@@ -28,6 +55,46 @@ function resolveTheme(theme: Theme): ResolvedTheme {
     return getSystemTheme();
   }
   return theme;
+}
+
+function subscribeThemeStore(storageKey: string, onChange: () => void): () => void {
+  themeListeners.add(onChange);
+  if (typeof window === "undefined") {
+    return () => {
+      themeListeners.delete(onChange);
+    };
+  }
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === storageKey) {
+      onChange();
+    }
+  };
+  window.addEventListener("storage", handleStorage);
+
+  const mediaQuery =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)")
+      : null;
+  if (mediaQuery) {
+    if (mediaQuery.addEventListener) {
+      mediaQuery.addEventListener("change", onChange);
+    } else if (mediaQuery.addListener) {
+      mediaQuery.addListener(onChange);
+    }
+  }
+
+  return () => {
+    themeListeners.delete(onChange);
+    window.removeEventListener("storage", handleStorage);
+    if (mediaQuery) {
+      if (mediaQuery.removeEventListener) {
+        mediaQuery.removeEventListener("change", onChange);
+      } else if (mediaQuery.removeListener) {
+        mediaQuery.removeListener(onChange);
+      }
+    }
+  };
 }
 
 let themeTransitionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -79,65 +146,39 @@ export function ThemeProvider({
   defaultTheme?: Theme;
   storageKey?: string;
 }) {
-  const [theme, setThemeState] = useState<Theme>(defaultTheme);
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    defaultTheme === "light" ? "light" : "dark"
+  const subscribe = useCallback(
+    (onChange: () => void) => subscribeThemeStore(storageKey, onChange),
+    [storageKey]
   );
 
-  // Sync saved localStorage theme after mount to prevent SSR/client hydration mismatch
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const saved = localStorage.getItem(storageKey) as Theme | null;
-      if (saved && (saved === "dark" || saved === "light" || saved === "system")) {
-        setThemeState(saved);
-        const resolved = resolveTheme(saved);
-        setResolvedTheme(resolved);
-        applyThemeClass(resolved);
-        return;
-      }
-    } catch {
-      // localStorage unavailable
-    }
-    const resolved = resolveTheme(defaultTheme);
-    setResolvedTheme(resolved);
-    applyThemeClass(resolved);
-  }, [defaultTheme, storageKey]);
+  const theme = useSyncExternalStore(
+    subscribe,
+    () => readStoredTheme(storageKey, defaultTheme),
+    () => defaultTheme
+  );
+
+  const resolvedTheme = useSyncExternalStore<ResolvedTheme>(
+    subscribe,
+    () => resolveTheme(readStoredTheme(storageKey, defaultTheme)),
+    () => (defaultTheme === "light" ? "light" : "dark")
+  );
 
   useEffect(() => {
-    const resolved = resolveTheme(theme);
-    setResolvedTheme(resolved);
-    applyThemeClass(resolved);
+    applyThemeClass(resolvedTheme);
+  }, [resolvedTheme]);
 
-    if (theme === "system" && typeof window !== "undefined" && window.matchMedia) {
-      const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-      const handleChange = () => {
-        const updated = mediaQuery.matches ? "dark" : "light";
-        setResolvedTheme(updated);
-        applyThemeClass(updated);
-      };
-
-      if (mediaQuery.addEventListener) {
-        mediaQuery.addEventListener("change", handleChange);
-        return () => mediaQuery.removeEventListener("change", handleChange);
-      } else if (mediaQuery.addListener) {
-        mediaQuery.addListener(handleChange);
-        return () => mediaQuery.removeListener(handleChange);
+  const setTheme = useCallback(
+    (newTheme: Theme) => {
+      try {
+        localStorage.setItem(storageKey, newTheme);
+      } catch {
+        // localStorage unavailable
       }
-    }
-  }, [theme]);
-
-  const setTheme = (newTheme: Theme) => {
-    try {
-      localStorage.setItem(storageKey, newTheme);
-    } catch {
-      // localStorage unavailable
-    }
-    const resolved = resolveTheme(newTheme);
-    setThemeState(newTheme);
-    setResolvedTheme(resolved);
-    applyThemeClass(resolved, true);
-  };
+      applyThemeClass(resolveTheme(newTheme), true);
+      notifyThemeListeners();
+    },
+    [storageKey]
+  );
 
   return (
     <ThemeContext.Provider value={{ theme, setTheme, resolvedTheme }}>

@@ -1,4 +1,4 @@
-import { AiServiceError } from './openai-compat';
+import { AiServiceError } from './ai-service-error';
 import type { AiProgressEvent, AiProgressPhase } from './meal-scan-progress';
 
 const PROGRESS_STREAM_HEADERS = {

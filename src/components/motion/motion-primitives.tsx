@@ -236,12 +236,14 @@ export function AnimatedNumber({
 
   const [display, setDisplay] = useState<string>(() => format(safeTarget));
   const formatRef = useRef(format);
-  formatRef.current = format;
+
+  useEffect(() => {
+    formatRef.current = format;
+  }, [format]);
 
   useEffect(() => {
     if (skipAnimation) {
       spring.jump(safeTarget);
-      setDisplay(formatRef.current(safeTarget));
       return;
     }
     spring.set(safeTarget);

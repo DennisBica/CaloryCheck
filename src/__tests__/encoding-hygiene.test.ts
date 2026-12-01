@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 const SRC_ROOT = path.join(process.cwd(), 'src');
 const SELF_PATH = path.resolve(SRC_ROOT, '__tests__', 'encoding-hygiene.test.ts');
-const MOJIBAKE_PATTERN = /Â·|â€”|â€“|â€™|â€œ|â€|Ã—/;
+const MOJIBAKE_PATTERN = /Â·|Âµ|â€”|â€“|â€™|â€œ|â€|Ã—/;
 
 function collectSourceFiles(dir: string): string[] {
   const entries = fs.readdirSync(dir, { withFileTypes: true });

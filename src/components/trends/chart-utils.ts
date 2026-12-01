@@ -2,24 +2,25 @@
 
 import { useCallback, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
+import {
+  formatWeight as formatWeightCanonical,
+  kgToLb,
+} from '@/lib/nutrition/unit-conversion';
 
 export const VB_W = 300;
 export const VB_H = 150;
 export const PAD = { l: 34, r: 10, t: 10, b: 18 } as const;
-
-const KG_TO_LB = 2.20462;
 
 export function isFiniteNum(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
 export function formatWeight(kg: number, unit: 'kg' | 'lb'): string {
-  const v = unit === 'lb' ? kg * KG_TO_LB : kg;
-  return `${v.toFixed(1)} ${unit}`;
+  return formatWeightCanonical(kg, unit, 1);
 }
 
 export function toUnit(kg: number, unit: 'kg' | 'lb'): number {
-  return unit === 'lb' ? kg * KG_TO_LB : kg;
+  return unit === 'lb' ? kgToLb(kg) : kg;
 }
 
 export function formatInt(n: number): string {

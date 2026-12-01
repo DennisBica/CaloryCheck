@@ -8,7 +8,7 @@ import {
   type CentralTableName,
 } from '@/lib/db/server-db';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
-import { requireNotServerLocalOnly } from '@/lib/config/local-only';
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const dynamic = 'force-dynamic';
@@ -33,6 +33,23 @@ function sanitizeLogText(text: string): string {
     .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
 }
 
+function formatZodSummary(err: ZodError): string {
+  const issueSummaries = err.issues.slice(0, 5).map((issue) => {
+    const fieldPath = issue.path.length > 0 ? issue.path.join('.') : '(root)';
+    return `${fieldPath} (${issue.code})`;
+  });
+  const suffix = err.issues.length > 5 ? `, +${err.issues.length - 5} more` : '';
+  return `Validation error (${err.issues.length} ${err.issues.length === 1 ? 'issue' : 'issues'}): ${issueSummaries.join(', ')}${suffix}`;
+}
+
+function extractErrorCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object' || !('code' in err)) return null;
+  const rawCode = (err as { code?: unknown }).code;
+  if (typeof rawCode !== 'string' && typeof rawCode !== 'number') return null;
+  const cleaned = sanitizeLogText(String(rawCode)).trim().slice(0, 64);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 function formatSyncError(err: unknown): string {
   const parts: string[] = [];
   const seen = new Set<unknown>();
@@ -48,17 +65,21 @@ function formatSyncError(err: unknown): string {
       seen.add(current);
     }
 
+    const code = extractErrorCode(current);
     const rawMessage =
-      current instanceof Error
-        ? current.message
-        : typeof current === 'string'
-          ? current
-          : 'Unknown error';
+      current instanceof ZodError
+        ? formatZodSummary(current)
+        : current instanceof Error
+          ? current.message
+          : typeof current === 'string'
+            ? current
+            : 'Unknown error';
     const sanitized = sanitizeLogText(rawMessage);
+    const formatted = code ? `[${code}] ${sanitized}` : sanitized;
     if (depth === 0) {
-      parts.push(sanitized);
-    } else if (sanitized) {
-      parts.push(`cause: ${sanitized}`);
+      parts.push(formatted);
+    } else if (formatted) {
+      parts.push(`cause: ${formatted}`);
     }
 
     current = current instanceof Error ? current.cause : undefined;

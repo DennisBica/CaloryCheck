@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { NO_STORE_HEADERS } from '@/lib/auth/sync-auth';
-import { requireNotServerLocalOnly } from '@/lib/config/local-only';
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import {
   DEFAULT_SHORTCUT_TIMEZONE,
   getTodayDateInTimezone,

@@ -199,6 +199,24 @@ function snapActivityMultiplier(multiplier: number): number {
   return closest;
 }
 
+function snapGoalDeltaForType(
+  goalType: OnboardingGoalType,
+  deltaKcal: number
+): number {
+  const goalOption =
+    ONBOARDING_GOALS.find((g) => g.id === goalType) ?? ONBOARDING_GOALS[1];
+  let closest = goalOption.paces[0]?.deltaKcal ?? goalOption.defaultDeltaKcal;
+  let minDiff = Math.abs(deltaKcal - closest);
+  for (const pace of goalOption.paces) {
+    const diff = Math.abs(deltaKcal - pace.deltaKcal);
+    if (diff < minDiff) {
+      minDiff = diff;
+      closest = pace.deltaKcal;
+    }
+  }
+  return closest;
+}
+
 export function buildDraftFromExistingGoals(
   goals?: UserGoals | null
 ): OnboardingDraft {
@@ -208,13 +226,14 @@ export function buildDraftFromExistingGoals(
   const profile = goals.profile;
   const resolvedDelta = goals.goalDeltaKcal ?? profile?.goalDeltaKcal ?? 0;
   const goalType = inferGoalTypeFromDelta(resolvedDelta);
+  const snappedDelta = snapGoalDeltaForType(goalType, resolvedDelta);
 
   return {
     ...base,
     step: 1,
     unitSystem: resolveUnitSystem(goals),
     goalType,
-    goalDeltaKcal: resolvedDelta,
+    goalDeltaKcal: snappedDelta,
     sex: profile?.sex === 'male' ? 'male' : profile?.sex === 'female' ? 'female' : base.sex,
     age:
       typeof profile?.age === 'number' && Number.isFinite(profile.age) && profile.age > 0
@@ -359,6 +378,8 @@ export function buildGoalsFromOnboardingDraft(
     mealSlots: existingGoals?.mealSlots ? [...existingGoals.mealSlots] : [],
     targetMode: preview.isCustomTweaked ? 'custom' : 'calculator',
     goalDeltaKcal: draft.goalDeltaKcal,
+    weeklyCyclingEnabled: false,
+    weeklySchedule: undefined,
     unitSystem,
     weightUnit,
     profile,

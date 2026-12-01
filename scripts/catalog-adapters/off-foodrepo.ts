@@ -12,12 +12,12 @@ import { parseHouseholdServingText } from '@/lib/nutrition/scaling';
 import {
   type AdapterLoadOptions,
   type CatalogAdapter,
+  FIXED_CATALOG_TIMESTAMP as FIXED_TIMESTAMP,
   computeSearchRank,
   passesMacroQualityGate,
   round2,
+  toFiniteNumber as toNum,
 } from './types';
-
-const FIXED_TIMESTAMP = 1700000000000;
 
 /**
  * Explicit non-US regional quotas for Core tier so SEA, East Asia, Europe, Oceania,
@@ -82,15 +82,6 @@ const COUNTRY_TAG_TO_ISO: Record<string, string> = {
   'en:united-states': 'US',
   'en:switzerland': 'CH',
 };
-
-function toNum(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (typeof val === 'string' && val.trim() !== '') {
-    const n = Number(val.trim());
-    if (Number.isFinite(n)) return n;
-  }
-  return 0;
-}
 
 function detectOffRegion(countriesTags: unknown): string {
   if (Array.isArray(countriesTags)) {

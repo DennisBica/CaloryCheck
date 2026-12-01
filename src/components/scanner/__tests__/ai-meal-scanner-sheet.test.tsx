@@ -1284,4 +1284,34 @@ describe('Task 10: AI Meal Scanner Sheet & HITL Review', () => {
     });
     expect(screen.queryByText(/aborted/i)).not.toBeInTheDocument();
   });
+
+  test('switching to manual draft cancels any in-flight meal scan request', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/api/ai/meal-scan')) {
+        capturedSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    render(<AiMealScannerSheet open date="2026-11-14" mealSlot="lunch" onClose={() => {}} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /describe meal/i }));
+    fireEvent.change(screen.getByPlaceholderText(/2 boiled eggs, 150g white rice/i), {
+      target: { value: '150g salmon and broccoli' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /analyze meal/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('meal-scan-progress')).toBeInTheDocument();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: /skip photo & log ingredients manually/i }));
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(screen.queryByTestId('meal-scan-progress')).not.toBeInTheDocument();
+  });
 });

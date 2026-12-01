@@ -66,6 +66,43 @@ const CLIENT_RETRY_BASE_DELAY_MS = 1500;
 const CLIENT_RETRY_MAX_DELAY_MS = 8000;
 const RETRYABLE_SCAN_STATUSES = new Set([408, 422, 429, 500, 502, 503, 504]);
 
+function MealScanProgressPill({
+  phase,
+  chunks,
+  onCancel,
+}: {
+  phase: AiProgressPhase | null;
+  chunks: number;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="meal-scan-progress"
+      className="rounded-2xl bg-surface-sub border border-border px-3.5 py-2.5 flex items-center justify-between gap-3"
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span
+          className="w-2 h-2 rounded-full bg-[var(--macro-calories)] shrink-0 motion-safe:animate-pulse"
+          aria-hidden="true"
+        />
+        <span className="text-xs font-medium text-foreground tabular-nums truncate">
+          {formatProgressPhaseLabel(phase ?? 'connecting', chunks, 'meal-scan')}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={onCancel}
+        className="tactile-press shrink-0 px-2.5 py-1 rounded-full bg-card border border-border text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+      >
+        Cancel
+      </button>
+    </div>
+  );
+}
+
 function isPermanentConfigError(status: number, errorMessage: string): boolean {
   return status === 503 && /not configured/i.test(errorMessage);
 }
@@ -811,6 +848,7 @@ export function AiMealScannerSheet({
 
   // Manual draft creation without photo
   const handleStartManualDraft = () => {
+    handleCancelScan();
     setImageDataUrl(null);
     setContextPrompt('');
     setScanError(null);
@@ -1288,30 +1326,11 @@ export function AiMealScannerSheet({
                   </button>
 
                   {isAnalyzing ? (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      aria-atomic="true"
-                      data-testid="meal-scan-progress"
-                      className="rounded-2xl bg-surface-sub border border-border px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full bg-[var(--macro-calories)] shrink-0 motion-safe:animate-pulse"
-                          aria-hidden="true"
-                        />
-                        <span className="text-xs font-medium text-foreground tabular-nums truncate">
-                          {formatProgressPhaseLabel(scanPhase ?? 'connecting', scanChunks, 'meal-scan')}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleCancelScan}
-                        className="tactile-press shrink-0 px-2.5 py-1 rounded-full bg-card border border-border text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                    <MealScanProgressPill
+                      phase={scanPhase}
+                      chunks={scanChunks}
+                      onCancel={handleCancelScan}
+                    />
                   ) : null}
                 </div>
               )}
@@ -1430,30 +1449,11 @@ export function AiMealScannerSheet({
                 </button>
 
                 {isAnalyzing ? (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
-                    data-testid="meal-scan-progress"
-                    className="rounded-2xl bg-surface-sub border border-border px-3.5 py-2.5 flex items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="w-2 h-2 rounded-full bg-[var(--macro-calories)] shrink-0 motion-safe:animate-pulse"
-                        aria-hidden="true"
-                      />
-                      <span className="text-xs font-medium text-foreground tabular-nums truncate">
-                        {formatProgressPhaseLabel(scanPhase ?? 'connecting', scanChunks, 'meal-scan')}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCancelScan}
-                      className="tactile-press shrink-0 px-2.5 py-1 rounded-full bg-card border border-border text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors"
-                    >
-                      Cancel
-                    </button>
-                  </div>
+                  <MealScanProgressPill
+                    phase={scanPhase}
+                    chunks={scanChunks}
+                    onCancel={handleCancelScan}
+                  />
                 ) : null}
 
                 <div className="text-center pt-1">

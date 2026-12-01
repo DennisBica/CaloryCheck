@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 const mockGetServerDbStatus = vi.fn();
 const mockGetAllCentralTables = vi.fn();
@@ -100,5 +101,41 @@ describe('/api/db/sync error logging', () => {
     expect(logged).not.toContain('super-secret-pass');
     expect(logged).not.toContain('topsecret123');
     expect(logged).not.toContain('my-secret-jwt');
+  });
+
+  it('includes sanitized err.code when present and redacts payload values in ZodError logs', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const codedErr = Object.assign(new Error('unable to open database file'), {
+      code: 'SQLITE_CANTOPEN',
+    });
+    mockGetAllCentralTables.mockRejectedValueOnce(codedErr);
+
+    const getRes = await GET(new Request('http://localhost/api/db/sync'));
+    expect(getRes.status).toBe(500);
+    const getLogged = errorSpy.mock.calls[0].map(String).join(' ');
+    expect(getLogged).toContain('[SQLITE_CANTOPEN]');
+    expect(getLogged).toContain('unable to open database file');
+
+    errorSpy.mockClear();
+
+    const zodResult = z
+      .object({ note: z.number() })
+      .safeParse({ note: 'private-diary-entry-secret-text' });
+    expect(zodResult.success).toBe(false);
+    if (!zodResult.success) {
+      mockSyncCentralTables.mockRejectedValueOnce(zodResult.error);
+    }
+
+    const postRes = await POST(
+      new Request('http://localhost/api/db/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sync', mode: 'merge', tables: {} }),
+      })
+    );
+    expect(postRes.status).toBe(400);
+    const postLogged = errorSpy.mock.calls[0].map(String).join(' ');
+    expect(postLogged).toContain('Validation error (1 issue): note (invalid_type)');
+    expect(postLogged).not.toContain('private-diary-entry-secret-text');
   });
 });

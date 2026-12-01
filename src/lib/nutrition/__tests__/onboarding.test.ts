@@ -9,6 +9,7 @@ import {
   ONBOARDING_DISMISSED_STORAGE_KEY,
   ONBOARDING_DRAFT_STORAGE_KEY,
   shouldAutoOpenOnboarding,
+  buildDraftFromExistingGoals,
   buildGoalsFromOnboardingDraft,
   buildSkippedGoalsRecord,
   createDefaultOnboardingDraft,
@@ -272,6 +273,49 @@ describe('onboarding helpers & trigger safety (Review Focus #2)', () => {
       expect(goals.unitSystem).toBe('metric');
       expect(goals.weightUnit).toBe('kg');
       expect(goals.targetMode).toBe('custom');
+    });
+
+    it('snaps non-preset goalDeltaKcal on Redo Guided Setup and clears stale weeklySchedule', () => {
+      const dayTarget = { calories: 1800, proteinG: 150, carbsG: 180, fatG: 55, fiberG: 25 };
+      const existing = {
+        id: 'active' as const,
+        dailyCalories: 2100,
+        proteinG: 150,
+        carbsG: 220,
+        fatG: 65,
+        fiberG: 30,
+        micronutrientTargets: { ...DEFAULT_RDA_MICROS },
+        mealSlots: [],
+        goalDeltaKcal: -340,
+        weeklyCyclingEnabled: true,
+        weeklySchedule: {
+          mon: dayTarget,
+          tue: dayTarget,
+          wed: dayTarget,
+          thu: dayTarget,
+          fri: dayTarget,
+          sat: dayTarget,
+          sun: dayTarget,
+        },
+        profile: {
+          sex: 'male' as const,
+          age: 32,
+          weightKg: 80,
+          heightCm: 180,
+          activityMultiplier: 1.55,
+          goalDeltaKcal: -340,
+          proteinPerKg: 2,
+        },
+        updatedAt: Date.now(),
+      };
+
+      const draft = buildDraftFromExistingGoals(existing);
+      expect(draft.goalType).toBe('lose');
+      expect(draft.goalDeltaKcal).toBe(-250);
+
+      const rebuilt = buildGoalsFromOnboardingDraft(draft, existing);
+      expect(rebuilt.weeklyCyclingEnabled).toBe(false);
+      expect(rebuilt.weeklySchedule).toBeUndefined();
     });
   });
 

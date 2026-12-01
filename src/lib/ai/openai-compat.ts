@@ -1,7 +1,10 @@
 import { createHash } from 'crypto';
 import { logDiagnostic, outcomeFromHttpStatus } from '@/lib/server-diagnostics';
+import { AiServiceError } from './ai-service-error';
 import { readCompletionStream } from './completion-stream';
 import type { AiProgressPhase } from './meal-scan-progress';
+
+export { AiServiceError };
 
 export interface AiCandidate {
   apiKey: string;
@@ -47,16 +50,6 @@ export function clearAiRuntimeCaches(): void {
   inFlightRequests.clear();
   responseCache.clear();
   candidateHealthCache.clear();
-}
-
-export class AiServiceError extends Error {
-  public readonly status: number;
-
-  constructor(message: string, status: number = 500) {
-    super(message);
-    this.name = 'AiServiceError';
-    this.status = status;
-  }
 }
 
 /**

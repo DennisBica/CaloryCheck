@@ -8,75 +8,19 @@ import { normalizeBarcode } from '@/lib/foods/dedup';
 import {
   type AdapterLoadOptions,
   type CatalogAdapter,
+  FIXED_CATALOG_TIMESTAMP as FIXED_TIMESTAMP,
   computeSearchRank,
+  parseRfc4180Delimited,
   passesItemMacroQualityGate,
   round2,
+  toFiniteNumber as toNum,
 } from './types';
-
-const FIXED_TIMESTAMP = 1700000000000;
-
-function parseRfc4180Csv(text: string): string[][] {
-  const clean = text.startsWith('\uFEFF') ? text.slice(1) : text;
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (clean[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-      continue;
-    }
-    if (ch === '"' && field.length === 0) {
-      inQuotes = true;
-      continue;
-    }
-    if (ch === ',') {
-      row.push(field);
-      field = '';
-      continue;
-    }
-    if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && clean[i + 1] === '\n') i++;
-      row.push(field);
-      if (row.some((c) => c.trim().length > 0)) rows.push(row);
-      row = [];
-      field = '';
-      continue;
-    }
-    field += ch;
-  }
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    if (row.some((c) => c.trim().length > 0)) rows.push(row);
-  }
-  return rows;
-}
-
-function toNum(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (typeof val === 'string' && val.trim() !== '') {
-    const n = Number(val.trim());
-    if (Number.isFinite(n)) return n;
-  }
-  return 0;
-}
 
 /**
  * Pure parser for NYC DOHMH MenuStat CSV exports.
  */
 export function parseMenuStatCsv(csvText: string): CatalogFoodInput[] {
-  const rows = parseRfc4180Csv(csvText);
+  const rows = parseRfc4180Delimited(csvText, ',');
   if (rows.length < 2) return [];
 
   const headerMap = new Map<string, number>();

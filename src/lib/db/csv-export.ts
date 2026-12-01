@@ -1,10 +1,10 @@
 import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
 import { resolveGoalsForDate } from '@/lib/nutrition/goals';
+import { KG_TO_LB } from '@/lib/nutrition/unit-conversion';
 import type { FoodLogEntry, UserGoals, WeightLogEntry } from '@/types/nutrition';
 
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
 const NEEDS_QUOTES_RE = /[",\r\n]/;
-const KG_TO_LB = 2.2046226218;
 
 const EXTENDED_MICRO_KEYS = [
   'sugarG',

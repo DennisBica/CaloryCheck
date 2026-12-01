@@ -5,7 +5,7 @@ import { createProgressStreamResponse } from '@/lib/ai/progress-response';
 import { wantsProgressStream, type AiProgressPhase } from '@/lib/ai/meal-scan-progress';
 import { enrichMealItemsWithStaples } from '@/lib/foods/staples-search';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
-import { requireNotServerLocalOnly } from '@/lib/config/local-only';
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const maxDuration = 60;

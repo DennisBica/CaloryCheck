@@ -1,6 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { HelpCircle } from 'lucide-react';
 
@@ -12,6 +20,7 @@ export interface InfoPopoverProps {
 
 const VIEWPORT_MARGIN = 12;
 const TRIGGER_GAP = 6;
+const EMPTY_SUBSCRIBE = () => () => {};
 
 function detectNativePopover(): boolean {
   return (
@@ -44,7 +53,11 @@ export function InfoPopover({
   align = 'left',
 }: InfoPopoverProps) {
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    EMPTY_SUBSCRIBE,
+    () => true,
+    () => false
+  );
   const [fallbackCoords, setFallbackCoords] = useState<{
     top: number;
     left: number;
@@ -60,10 +73,6 @@ export function InfoPopover({
 
   const supportsPopover = mounted && detectNativePopover();
   const supportsAnchor = mounted && supportsPopover && detectAnchorPositioning();
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   // Sync React `open` state with native Popover API toggle events
   useEffect(() => {
@@ -148,11 +157,10 @@ export function InfoPopover({
 
   useLayoutEffect(() => {
     if (!open || supportsAnchor) {
-      setFallbackCoords(null);
       return;
     }
 
-    updateFallbackPosition();
+    const frameId = window.requestAnimationFrame(updateFallbackPosition);
 
     window.addEventListener('resize', updateFallbackPosition);
     window.addEventListener('scroll', updateFallbackPosition, {
@@ -160,6 +168,7 @@ export function InfoPopover({
       passive: true,
     });
     return () => {
+      window.cancelAnimationFrame(frameId);
       window.removeEventListener('resize', updateFallbackPosition);
       window.removeEventListener('scroll', updateFallbackPosition, {
         capture: true,
@@ -167,19 +176,21 @@ export function InfoPopover({
     };
   }, [open, supportsAnchor, updateFallbackPosition]);
 
+  const activeFallbackCoords = open && !supportsAnchor ? fallbackCoords : null;
+
   const triggerStyle: React.CSSProperties | undefined = supportsAnchor
     ? ({ anchorName } as React.CSSProperties)
     : undefined;
 
   const panelStyle: React.CSSProperties = supportsAnchor
     ? ({ positionAnchor: anchorName } as React.CSSProperties)
-    : fallbackCoords
+    : activeFallbackCoords
       ? {
           position: 'fixed',
           inset: 'auto',
           margin: 0,
-          top: `${fallbackCoords.top}px`,
-          left: `${fallbackCoords.left}px`,
+          top: `${activeFallbackCoords.top}px`,
+          left: `${activeFallbackCoords.left}px`,
         }
       : {
           position: 'fixed',

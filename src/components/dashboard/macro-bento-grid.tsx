@@ -7,7 +7,6 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { AnimatedNumber } from '@/components/motion/motion-primitives';
 import {
   EASE_EXPRESSIVE,
-  SPRING_EXPRESSIVE,
   isTestEnvironment,
   triggerHaptic,
 } from '@/lib/motion';
@@ -144,9 +143,6 @@ export function MacroBentoGrid({
       ? 'Surplus'
       : 'Remaining';
 
-  const leftFlankText = calories.overTarget
-    ? `+${calories.delta.toLocaleString()}`
-    : calories.remaining.toLocaleString();
   const leftFlankLabel = calories.overTarget ? 'Surplus' : 'Remaining';
 
   return (

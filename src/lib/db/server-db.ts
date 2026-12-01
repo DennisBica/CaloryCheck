@@ -508,19 +508,35 @@ export async function getLatestWeightLog(
 ): Promise<WeightLogEntry | null> {
   await ensureServerSchema();
   const client = getLibsqlClient();
-  const excludeSet =
+  const excludeList =
     options?.excludeSources && options.excludeSources.length > 0
-      ? new Set(options.excludeSources)
-      : null;
-  const limitClause = excludeSet ? '' : ' LIMIT 1';
-  const res = date
-    ? await client.execute({
-        sql: `SELECT data FROM weight_logs WHERE date = ? ORDER BY recorded_at DESC, created_at DESC${limitClause}`,
-        args: [date],
-      })
-    : await client.execute(
-        `SELECT data FROM weight_logs ORDER BY date DESC, recorded_at DESC, created_at DESC${limitClause}`
-      );
+      ? Array.from(new Set(options.excludeSources))
+      : [];
+  const excludeSet = excludeList.length > 0 ? new Set(excludeList) : null;
+
+  const whereClauses: string[] = [];
+  const args: Array<string> = [];
+  if (date) {
+    whereClauses.push('date = ?');
+    args.push(date);
+  }
+  if (excludeList.length > 0) {
+    const placeholders = excludeList.map(() => '?').join(', ');
+    whereClauses.push(
+      `(json_extract(data, '$.source') IS NULL OR json_extract(data, '$.source') NOT IN (${placeholders}))`
+    );
+    args.push(...excludeList);
+  }
+
+  const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
+  const orderSql = date
+    ? 'ORDER BY recorded_at DESC, created_at DESC'
+    : 'ORDER BY date DESC, recorded_at DESC, created_at DESC';
+  const res = await client.execute({
+    sql: `SELECT data FROM weight_logs${whereSql} ${orderSql} LIMIT 1`,
+    args,
+  });
+
   for (const rawRow of res.rows as Array<Record<string, unknown>>) {
     if (typeof rawRow.data !== 'string') continue;
     const entry = WeightLogEntrySchema.parse(JSON.parse(rawRow.data));

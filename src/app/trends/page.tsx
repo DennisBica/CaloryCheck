@@ -95,15 +95,17 @@ function formatSignedKcal(val: number): string {
   return '0';
 }
 
-export default function TrendsPage() {
-  const [today, setToday] = useState<string>(() => toLocalIsoDate(Date.now()));
-  const [nowMs, setNowMs] = useState<number>(0);
+const EMPTY_SUBSCRIBE = () => () => {};
 
-  React.useEffect(() => {
-    const current = Date.now();
-    setNowMs(current);
-    setToday(toLocalIsoDate(current));
-  }, []);
+export default function TrendsPage() {
+  const isClient = React.useSyncExternalStore(
+    EMPTY_SUBSCRIBE,
+    () => true,
+    () => false,
+  );
+  const [clientNowMs] = useState<number>(() => Date.now());
+  const nowMs = isClient ? clientNowMs : 0;
+  const today = useMemo(() => toLocalIsoDate(clientNowMs), [clientNowMs]);
 
   const queryStartDate = useMemo(() => offsetIsoDate(today, -89), [today]);
 

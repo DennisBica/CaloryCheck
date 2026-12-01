@@ -54,6 +54,41 @@ const DIRECTION_TAB_OPTIONS = [
 const DEFAULT_ORIGIN = 'https://your-opencalory.vercel.app';
 const noopSubscribe = () => () => {};
 
+function CopySnippetButton({
+  copied,
+  label,
+  copiedLabel = 'Copied',
+  onClick,
+}: {
+  copied: boolean;
+  label: string;
+  copiedLabel?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="touch-target tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
+    >
+      {copied ? (
+        <>
+          <Check
+            className="w-3 h-3 text-[var(--macro-carbs)]"
+            aria-hidden="true"
+          />
+          <span>{copiedLabel}</span>
+        </>
+      ) : (
+        <>
+          <Copy className="w-3 h-3" aria-hidden="true" />
+          <span>{label}</span>
+        </>
+      )}
+    </button>
+  );
+}
+
 function getClientOrigin(): string {
   return typeof window !== 'undefined' && window.location?.origin
     ? window.location.origin
@@ -351,26 +386,11 @@ export function AppleHealthShortcutCard() {
                       Export Endpoint URL
                     </span>
                   </div>
-                  <button
-                    type="button"
+                  <CopySnippetButton
+                    copied={copiedField === 'export-url'}
+                    label="Copy URL"
                     onClick={() => void handleCopy('export-url', exportEndpointUrl)}
-                    className="tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
-                  >
-                    {copiedField === 'export-url' ? (
-                      <>
-                        <Check
-                          className="w-3 h-3 text-[var(--macro-carbs)]"
-                          aria-hidden="true"
-                        />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" aria-hidden="true" />
-                        <span>Copy URL</span>
-                      </>
-                    )}
-                  </button>
+                  />
                 </div>
                 <div className="font-mono text-[11px] text-foreground bg-card border border-border rounded-lg px-2.5 py-1.5 break-all">
                   {exportEndpointUrl}
@@ -388,28 +408,13 @@ export function AppleHealthShortcutCard() {
                   <span className="text-[11px] text-muted-foreground">
                     Request Header
                   </span>
-                  <button
-                    type="button"
+                  <CopySnippetButton
+                    copied={copiedField === 'export-header'}
+                    label="Copy Header"
                     onClick={() =>
                       void handleCopy('export-header', authHeaderSnippet)
                     }
-                    className="tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
-                  >
-                    {copiedField === 'export-header' ? (
-                      <>
-                        <Check
-                          className="w-3 h-3 text-[var(--macro-carbs)]"
-                          aria-hidden="true"
-                        />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" aria-hidden="true" />
-                        <span>Copy Header</span>
-                      </>
-                    )}
-                  </button>
+                  />
                 </div>
                 <div className="font-mono text-[11px] text-foreground bg-card border border-border rounded-lg px-2.5 py-1.5 break-all">
                   {authHeaderSnippet}
@@ -440,26 +445,12 @@ export function AppleHealthShortcutCard() {
                 <span className="font-semibold text-foreground">
                   5-Step iOS Personal Automation Guide
                 </span>
-                <button
-                  type="button"
+                <CopySnippetButton
+                  copied={copiedField === 'export-steps'}
+                  label="Copy Steps"
+                  copiedLabel="Copied Guide"
                   onClick={() => void handleCopy('export-steps', exportStepsText)}
-                  className="tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
-                >
-                  {copiedField === 'export-steps' ? (
-                    <>
-                      <Check
-                        className="w-3 h-3 text-[var(--macro-carbs)]"
-                        aria-hidden="true"
-                      />
-                      <span>Copied Guide</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                      <span>Copy Steps</span>
-                    </>
-                  )}
-                </button>
+                />
               </div>
               <ol className="list-decimal list-inside space-y-2.5 text-[11px] text-muted-foreground leading-relaxed">
                 <li>
@@ -668,26 +659,11 @@ export function AppleHealthShortcutCard() {
                       Import Endpoint URL
                     </span>
                   </div>
-                  <button
-                    type="button"
+                  <CopySnippetButton
+                    copied={copiedField === 'import-url'}
+                    label="Copy URL"
                     onClick={() => void handleCopy('import-url', importEndpointUrl)}
-                    className="tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
-                  >
-                    {copiedField === 'import-url' ? (
-                      <>
-                        <Check
-                          className="w-3 h-3 text-[var(--macro-carbs)]"
-                          aria-hidden="true"
-                        />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" aria-hidden="true" />
-                        <span>Copy URL</span>
-                      </>
-                    )}
-                  </button>
+                  />
                 </div>
                 <div className="font-mono text-[11px] text-foreground bg-card border border-border rounded-lg px-2.5 py-1.5 break-all">
                   {importEndpointUrl}
@@ -710,28 +686,13 @@ export function AppleHealthShortcutCard() {
                   <span className="text-[11px] text-muted-foreground">
                     Request Headers
                   </span>
-                  <button
-                    type="button"
+                  <CopySnippetButton
+                    copied={copiedField === 'import-header'}
+                    label="Copy Headers"
                     onClick={() =>
                       void handleCopy('import-header', importHeadersSnippet)
                     }
-                    className="tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
-                  >
-                    {copiedField === 'import-header' ? (
-                      <>
-                        <Check
-                          className="w-3 h-3 text-[var(--macro-carbs)]"
-                          aria-hidden="true"
-                        />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" aria-hidden="true" />
-                        <span>Copy Headers</span>
-                      </>
-                    )}
-                  </button>
+                  />
                 </div>
                 <pre className="font-mono text-[11px] text-foreground bg-card border border-border rounded-lg px-2.5 py-1.5 overflow-x-auto leading-relaxed">
                   {importHeadersSnippet}
@@ -745,26 +706,12 @@ export function AppleHealthShortcutCard() {
                 <span className="font-semibold text-foreground">
                   JSON Request Body
                 </span>
-                <button
-                  type="button"
+                <CopySnippetButton
+                  copied={copiedField === 'import-body'}
+                  label="Copy Body"
+                  copiedLabel="Copied Body"
                   onClick={() => void handleCopy('import-body', importBodySnippet)}
-                  className="tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
-                >
-                  {copiedField === 'import-body' ? (
-                    <>
-                      <Check
-                        className="w-3 h-3 text-[var(--macro-carbs)]"
-                        aria-hidden="true"
-                      />
-                      <span>Copied Body</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                      <span>Copy Body</span>
-                    </>
-                  )}
-                </button>
+                />
               </div>
               <pre className="font-mono text-[11px] tabular-nums text-foreground bg-card border border-border rounded-lg p-2.5 overflow-x-auto leading-relaxed">
                 {importBodySnippet}
@@ -785,26 +732,12 @@ export function AppleHealthShortcutCard() {
                 <span className="font-semibold text-foreground">
                   4-Step Apple Health Import Guide
                 </span>
-                <button
-                  type="button"
+                <CopySnippetButton
+                  copied={copiedField === 'import-steps'}
+                  label="Copy Steps"
+                  copiedLabel="Copied Guide"
                   onClick={() => void handleCopy('import-steps', importStepsText)}
-                  className="tactile-press inline-flex items-center gap-1 text-[11px] font-semibold text-foreground hover:opacity-80"
-                >
-                  {copiedField === 'import-steps' ? (
-                    <>
-                      <Check
-                        className="w-3 h-3 text-[var(--macro-carbs)]"
-                        aria-hidden="true"
-                      />
-                      <span>Copied Guide</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                      <span>Copy Steps</span>
-                    </>
-                  )}
-                </button>
+                />
               </div>
               <ol className="list-decimal list-inside space-y-2.5 text-[11px] text-muted-foreground leading-relaxed">
                 <li>

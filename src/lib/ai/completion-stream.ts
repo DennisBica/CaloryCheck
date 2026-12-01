@@ -1,4 +1,4 @@
-import { AiServiceError } from './openai-compat';
+import { AiServiceError } from './ai-service-error';
 
 export const MAX_COMPLETION_STREAM_BYTES = 1_048_576; // 1 MiB
 
@@ -85,6 +85,8 @@ export async function readCompletionStream(
         rejectAbort = reject;
       })
     : null;
+  // Prevent unhandled rejection if abort fires between awaits
+  abortPromise?.catch(() => {});
 
   const onAbort = () => {
     void reader.cancel().catch(() => {});

@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   isServerLocalOnlyEnv,
-  requireNotServerLocalOnly,
   setServerLocalOnlyFlag,
   isEnvLocalOnly,
   isUserLocalOnly,
@@ -10,6 +9,7 @@ import {
   isOnlineFoodSearchAllowed,
   setAllowOnlineFoodSearchInLocalOnly,
 } from '../local-only';
+import { requireNotServerLocalOnly } from '../server-local-only';
 import {
   isCloudSyncEnabled,
   setCloudSyncEnabledForTests,
@@ -22,6 +22,7 @@ import { POST as labelOcrPost } from '@/app/api/ai/label-ocr/route';
 import { POST as refinePost } from '@/app/api/ai/refine/route';
 import { GET as weightLatestGet } from '@/app/api/weight/latest/route';
 import { POST as weightImportPost } from '@/app/api/weight/import/route';
+import { GET as weightStatusGet } from '@/app/api/weight/status/route';
 
 describe('Local-Only Mode configuration & server guards', () => {
   const originalLocalOnly = process.env.LOCAL_ONLY;
@@ -158,6 +159,7 @@ describe('Local-Only Mode configuration & server guards', () => {
           body: JSON.stringify({ weight_kg: 72 }),
         })
       ),
+      weightStatusGet(),
     ]);
 
     for (const res of responses) {

@@ -6,7 +6,7 @@ import {
   AiServiceError,
 } from '@/lib/ai/openai-compat';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
-import { requireNotServerLocalOnly } from '@/lib/config/local-only';
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import {
   outcomeFromHttpStatus,
   runDiagnosedRoute,
@@ -62,7 +62,9 @@ export async function GET(request?: Request) {
         const mapped =
           err instanceof AiServiceError
             ? outcomeFromHttpStatus(err.status, request?.signal?.aborted)
-            : 'upstream_error';
+            : request?.signal?.aborted
+              ? 'cancelled'
+              : 'upstream_error';
         probeFailure = mapped === 'ok' ? 'upstream_error' : mapped;
         const rawMsg = err instanceof Error ? err.message : String(err);
         const safeError = sanitizeError(rawMsg, config.apiKeys, config.customHeaders);

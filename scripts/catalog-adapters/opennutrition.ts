@@ -8,17 +8,17 @@ import { normalizeBarcode } from '@/lib/foods/dedup';
 import {
   type AdapterLoadOptions,
   type CatalogAdapter,
+  FIXED_CATALOG_TIMESTAMP as FIXED_TIMESTAMP,
   computeSearchRank,
   downloadToCache,
   extractZipFile,
   passesMacroQualityGate,
   round2,
+  toFiniteNumber as toNumber,
 } from './types';
 
 const OPENNUTRITION_ZIP_URL =
   'https://downloads.opennutrition.app/opennutrition-dataset-2025.1.zip';
-
-const FIXED_TIMESTAMP = 1700000000000;
 
 function parseJsonColumn<T>(raw: string | undefined): T | null {
   if (!raw || !raw.trim()) return null;
@@ -27,15 +27,6 @@ function parseJsonColumn<T>(raw: string | undefined): T | null {
   } catch {
     return null;
   }
-}
-
-function toNumber(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (typeof val === 'string' && val.trim() !== '') {
-    const n = Number(val.trim());
-    if (Number.isFinite(n)) return n;
-  }
-  return 0;
 }
 
 function parseServingField(rawServing: string | undefined): {

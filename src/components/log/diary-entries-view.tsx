@@ -247,7 +247,6 @@ export interface DiaryEntryRenderContext {
 export interface DiaryEntriesViewProps {
   entries: FoodLogEntry[];
   viewMode: DiaryViewMode;
-  onViewModeChange?: (mode: DiaryViewMode) => void;
   onAddForMeal?: (mealId: MealCategory) => void;
   renderEntry: (
     entry: FoodLogEntry,

@@ -837,8 +837,8 @@ export function GoalsCalculatorForm() {
                   type="number"
                   inputMode="decimal"
                   step="any"
-                  min={unitSystem === 'imperial' ? 66.1 : 30}
-                  max={unitSystem === 'imperial' ? 661.4 : 300}
+                  min={unitSystem === 'imperial' ? 66.2 : 30}
+                  max={unitSystem === 'imperial' ? 661.3 : 300}
                   value={weightInput}
                   aria-invalid={weightOutOfRange}
                   aria-describedby={weightOutOfRange ? 'goals-weight-error' : undefined}
@@ -854,7 +854,7 @@ export function GoalsCalculatorForm() {
                     className="text-[11px] text-[var(--neutral-over)] mt-1"
                   >
                     {unitSystem === 'imperial'
-                      ? 'Typical range: 66.1–661.4 lb.'
+                      ? 'Typical range: 66.2–661.3 lb.'
                       : 'Typical range: 30–300 kg.'}
                   </p>
                 )}
@@ -963,7 +963,7 @@ export function GoalsCalculatorForm() {
                       id="goals-height-error"
                       className="text-[11px] text-[var(--neutral-over)] mt-1"
                     >
-                      Typical range: 3 ft 3 in–8 ft 2 in.
+                      Typical range: 3 ft 4 in–8 ft 2 in.
                     </p>
                   )}
                 </fieldset>

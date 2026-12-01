@@ -9,11 +9,10 @@ import { normalizeBarcode } from '@/lib/foods/dedup';
 import {
   type AdapterLoadOptions,
   type CatalogAdapter,
+  FIXED_CATALOG_TIMESTAMP as FIXED_TIMESTAMP,
   computeSearchRank,
   passesItemMacroQualityGate,
 } from './types';
-
-const FIXED_TIMESTAMP = 1700000000000;
 
 function foodItemToCuratedCatalogInput(
   item: FoodItem,

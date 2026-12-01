@@ -1,13 +1,7 @@
 import * as React from 'react';
-import { NextResponse } from 'next/server';
 
 const LOCAL_ONLY_STORAGE_KEY = 'opencalory_local_only_v1';
 const ALLOW_ONLINE_FOOD_SEARCH_KEY = 'opencalory_local_only_online_search_v1';
-
-const LOCAL_ONLY_NO_STORE_HEADERS = {
-  'Cache-Control':
-    'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
-};
 
 let serverLocalOnlyFlag = false;
 
@@ -116,20 +110,6 @@ export function isServerLocalOnlyEnv(): boolean {
   return (
     parseBoolEnv(process.env.LOCAL_ONLY) ||
     parseBoolEnv(process.env.NEXT_PUBLIC_LOCAL_ONLY)
-  );
-}
-
-/**
- * Server guard for API routes that must be disabled when the server runs in Local-Only mode.
- * Returns a 403 JSON response with `Cache-Control: no-store` headers, or `null` if allowed.
- */
-export function requireNotServerLocalOnly(): NextResponse | null {
-  if (!isServerLocalOnlyEnv()) {
-    return null;
-  }
-  return NextResponse.json(
-    { error: 'Disabled in Local-Only mode' },
-    { status: 403, headers: LOCAL_ONLY_NO_STORE_HEADERS }
   );
 }
 
