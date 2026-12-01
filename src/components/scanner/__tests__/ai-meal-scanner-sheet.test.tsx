@@ -4,6 +4,9 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { useLoggerStore, type AiDraftItem } from '@/stores/logger-store';
 import { db } from '@/lib/db/opencalory-db';
 import { AiMealScannerSheet, tryDeterministicRefine } from '../ai-meal-scanner-sheet';
+import { POST as postMealScan } from '@/app/api/ai/meal-scan/route';
+import { clearAiRuntimeCaches } from '@/lib/ai/openai-compat';
+import { consumeProgressStream, type AiProgressPhase } from '@/lib/ai/meal-scan-progress';
 import { AppShell } from '@/components/shell/app-shell';
 import type { FoodItem } from '@/types/nutrition';
 
@@ -990,5 +993,193 @@ describe('Task 10: AI Meal Scanner Sheet & HITL Review', () => {
       expect(screen.getByText(/Invalid input/i)).toBeInTheDocument();
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('streams live SSE progress phases and chunk count while keeping submit disabled, then transitions to review items', async () => {
+    const encoder = new TextEncoder();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/ai/meal-scan')) {
+        return new Response(sseStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    render(<AiMealScannerSheet open date="2026-11-14" mealSlot="lunch" onClose={() => {}} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /describe meal/i }));
+    fireEvent.change(screen.getByPlaceholderText(/2 boiled eggs, 150g white rice/i), {
+      target: { value: '180g grilled salmon and 150g jasmine rice' },
+    });
+
+    const analyzeBtn = screen.getByRole('button', { name: /analyze meal/i });
+    fireEvent.click(analyzeBtn);
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const [, init] = fetchSpy.mock.calls[0];
+    const headers = init?.headers as Record<string, string> | undefined;
+    expect(headers?.Accept ?? headers?.accept).toContain('text/event-stream');
+
+    // Submit button must remain disabled during streaming
+    expect(analyzeBtn).toBeDisabled();
+
+    // Emit provider_connected phase
+    streamController!.enqueue(
+      encoder.encode(`data: ${JSON.stringify({ type: 'progress', phase: 'provider_connected' })}\n\n`)
+    );
+
+    await waitFor(() => {
+      const statusEl = screen.getByTestId('meal-scan-progress');
+      expect(statusEl).toHaveAttribute('aria-live', 'polite');
+      expect(statusEl).toHaveTextContent(/connected/i);
+    });
+    expect(analyzeBtn).toBeDisabled();
+
+    // Emit receiving_output phase with chunks: 4
+    streamController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ type: 'progress', phase: 'receiving_output', chunks: 4 })}\n\n`
+      )
+    );
+
+    await waitFor(() => {
+      const statusEl = screen.getByTestId('meal-scan-progress');
+      expect(statusEl).toHaveTextContent(/receiving analysis/i);
+      expect(statusEl).toHaveTextContent(/4 chunks/i);
+    });
+    expect(analyzeBtn).toBeDisabled();
+
+    // Emit final result and close stream
+    streamController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({
+          type: 'result',
+          data: {
+            items: [
+              {
+                name: 'Grilled Salmon',
+                grams: 180,
+                per100g: { calories: 208, protein: 22, carbs: 0, fat: 13, fiber: 0 },
+                microsPer100g: { potassiumMg: 363 },
+              },
+              {
+                name: 'Jasmine Rice',
+                grams: 150,
+                per100g: { calories: 130, protein: 2.7, carbs: 28, fat: 0.3, fiber: 0.4 },
+              },
+            ],
+          },
+        })}\n\n`
+      )
+    );
+    streamController!.close();
+
+    // Transitions cleanly into editable Stage 3 review items
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /review ai meal/i })).toBeInTheDocument();
+      expect(screen.getByText('Grilled Salmon')).toBeInTheDocument();
+      expect(screen.getByText('Jasmine Rice')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('meal-scan-progress')).not.toBeInTheDocument();
+  });
+
+  test('POST /api/ai/meal-scan streams progress events when Accept: text/event-stream or ?stream=1 is requested', async () => {
+    const prevEnv = {
+      AI_BASE_URL: process.env.AI_BASE_URL,
+      AI_API_KEY: process.env.AI_API_KEY,
+      AI_MODEL: process.env.AI_MODEL,
+      SYNC_ACCESS_KEY: process.env.SYNC_ACCESS_KEY,
+    };
+    try {
+      delete process.env.SYNC_ACCESS_KEY;
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-stream-test';
+      process.env.AI_MODEL = 'gpt-4o-mini';
+      clearAiRuntimeCaches();
+
+      const upstreamJson = JSON.stringify({
+        items: [
+          {
+            name: 'Boiled Eggs',
+            grams: 100,
+            per100g: { calories: 155, protein: 12.6, carbs: 1.1, fat: 10.6, fiber: 0 },
+            microsPer100g: { sodiumMg: 124 },
+          },
+        ],
+      });
+      const midpoint = Math.floor(upstreamJson.length / 2);
+      const encoder = new TextEncoder();
+
+      const upstreamSse = () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: upstreamJson.slice(0, midpoint) } }] })}\n\n`
+                )
+              );
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: upstreamJson.slice(midpoint) } }] })}\n\n`
+                )
+              );
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              controller.close();
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          }
+        );
+
+      vi.spyOn(global, 'fetch').mockImplementation(async () => upstreamSse());
+
+      const req = new Request('http://localhost/api/ai/meal-scan', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({ contextPrompt: '2 boiled eggs' }),
+      });
+
+      const res = await postMealScan(req);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toContain('application/x-ndjson');
+
+      const phases: Array<{ phase: AiProgressPhase; chunks?: number }> = [];
+      const payload = await consumeProgressStream<{ items: Array<{ name: string; grams: number }> }>(
+        res,
+        {
+          onProgress: (phase, chunks) => phases.push({ phase, chunks }),
+        }
+      );
+
+      expect(phases.some((p) => p.phase === 'provider_connected')).toBe(true);
+      expect(phases.some((p) => p.phase === 'receiving_output' && (p.chunks ?? 0) >= 1)).toBe(true);
+      expect(phases.some((p) => p.phase === 'finalizing')).toBe(true);
+      expect(payload.items).toHaveLength(1);
+      expect(payload.items[0].name).toBe('Boiled Eggs');
+    } finally {
+      process.env.AI_BASE_URL = prevEnv.AI_BASE_URL;
+      process.env.AI_API_KEY = prevEnv.AI_API_KEY;
+      process.env.AI_MODEL = prevEnv.AI_MODEL;
+      process.env.SYNC_ACCESS_KEY = prevEnv.SYNC_ACCESS_KEY;
+    }
   });
 });

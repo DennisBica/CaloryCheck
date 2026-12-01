@@ -8,6 +8,7 @@ import {
   parseAiJsonResponse,
 } from '@/lib/ai/schemas';
 import { clearAiRuntimeCaches } from '@/lib/ai/openai-compat';
+import { consumeProgressStream, type AiProgressPhase } from '@/lib/ai/meal-scan-progress';
 import { setStaplesCache } from '@/lib/foods/staples-search';
 import { POST as postMealIdeas } from '@/app/api/ai/meal-ideas/route';
 import { AiMealIdeasDrawer } from '@/components/scanner/ai-meal-ideas-drawer';
@@ -284,6 +285,137 @@ describe('Task 12: AI Meal Ideas ("Fill My Remaining Macros")', () => {
       expect(data.ideas[0].items[0].microsPer100g?.potassiumMg).toBe(256);
       expect(data.ideas[0].items[0].microsPer100g?.sodiumMg).toBe(74);
     });
+
+    it('accepts optional dietaryPreferences, allergies, and dietaryNote and injects them as strict constraints in prompt', async () => {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'gpt-4o-mini';
+
+      const mockAiIdeas = {
+        ideas: [
+          {
+            title: 'Tofu & Edamame Rice Bowl',
+            prepMinutes: 12,
+            summary: 'Vegetarian peanut-free high-protein rice bowl without cilantro.',
+            items: [
+              {
+                name: 'Firm Tofu',
+                grams: 200,
+                per100g: { calories: 144, protein: 17, carbs: 3, fat: 8, fiber: 2 },
+              },
+            ],
+          },
+        ],
+      };
+
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify(mockAiIdeas) } }],
+        }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const req = new Request('http://localhost/api/ai/meal-ideas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          remaining: { calories: 550, protein: 40, carbs: 55, fat: 15, fiber: 8 },
+          dietaryPreferences: ['vegetarian'],
+          allergies: ['peanuts'],
+          dietaryNote: 'no cilantro',
+        }),
+      });
+
+      const res = await postMealIdeas(req);
+      expect(res.status).toBe(200);
+
+      const [, fetchInit] = fetchMock.mock.calls[0];
+      const upstreamPayload = JSON.parse(fetchInit.body as string);
+      const promptContent = upstreamPayload.messages[0].content as string;
+      expect(promptContent).toMatch(/strict/i);
+      expect(promptContent).toMatch(/vegetarian/i);
+      expect(promptContent).toMatch(/peanuts/i);
+      expect(promptContent).toMatch(/no cilantro/i);
+    });
+
+    it('emits streaming progress events before final result when Accept: text/event-stream is sent', async () => {
+      process.env.AI_BASE_URL = 'https://api.openai.com/v1';
+      process.env.AI_API_KEY = 'sk-test';
+      process.env.AI_MODEL = 'gpt-4o-mini';
+
+      const mockIdeasJson = JSON.stringify({
+        ideas: [
+          {
+            title: 'Tofu Sisig Bowl',
+            prepMinutes: 15,
+            summary: 'Crispy tofu with steamed rice.',
+            items: [
+              {
+                name: 'Firm Tofu',
+                grams: 200,
+                per100g: { calories: 144, protein: 17, carbs: 3, fat: 8, fiber: 2 },
+              },
+            ],
+          },
+        ],
+      });
+      const splitAt = Math.floor(mockIdeasJson.length / 2);
+      const encoder = new TextEncoder();
+
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: mockIdeasJson.slice(0, splitAt) } }] })}\n\n`
+                )
+              );
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: mockIdeasJson.slice(splitAt) } }] })}\n\n`
+                )
+              );
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              controller.close();
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          }
+        )
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const req = new Request('http://localhost/api/ai/meal-ideas', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({
+          remaining: { calories: 550, protein: 40, carbs: 55, fat: 15, fiber: 8 },
+        }),
+      });
+
+      const res = await postMealIdeas(req);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toContain('application/x-ndjson');
+
+      const seen: Array<{ phase: AiProgressPhase; chunks?: number }> = [];
+      const result = await consumeProgressStream<{ ideas: Array<{ title: string }> }>(res, {
+        onProgress: (phase, chunks) => seen.push({ phase, chunks }),
+      });
+
+      expect(seen.some((s) => s.phase === 'provider_connected')).toBe(true);
+      expect(seen.some((s) => s.phase === 'receiving_output' && (s.chunks ?? 0) >= 1)).toBe(true);
+      expect(seen.some((s) => s.phase === 'finalizing')).toBe(true);
+      expect(result.ideas).toHaveLength(1);
+      expect(result.ideas[0].title).toBe('Tofu Sisig Bowl');
+    });
   });
 
   describe('AiMealIdeasDrawer & HITL Handoff', () => {
@@ -552,6 +684,126 @@ describe('Task 12: AI Meal Ideas ("Fill My Remaining Macros")', () => {
       await waitFor(() => {
         expect(screen.getByTestId('ai-meal-ideas-drawer')).toBeInTheDocument();
       });
+    });
+
+    it('streams live progress + chunk counts in AiMealIdeasDrawer while keeping submit disabled and sends active userGoals.profile dietary constraints', async () => {
+      await db.userGoals.put({
+        id: 'active',
+        dailyCalories: 2000,
+        proteinG: 150,
+        carbsG: 200,
+        fatG: 65,
+        fiberG: 30,
+        micronutrientTargets: { ...DEFAULT_RDA_MICROS },
+        mealSlots: [],
+        profile: {
+          sex: 'female',
+          age: 29,
+          weightKg: 60,
+          heightCm: 165,
+          activityMultiplier: 1.55,
+          goalDeltaKcal: 0,
+          proteinPerKg: 2,
+          dietaryPreferences: ['vegetarian'],
+          allergies: ['peanuts'],
+          dietaryNote: 'no cilantro',
+        },
+        updatedAt: 1000,
+      });
+
+      const encoder = new TextEncoder();
+      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+      });
+
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        })
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<AiMealIdeasDrawer open={true} date="2026-11-20" onClose={() => {}} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('meal-ideas-remaining-calories')).toHaveTextContent('2000');
+      });
+
+      const generateBtn = screen.getByRole('button', { name: /generate meal ideas/i });
+      fireEvent.click(generateBtn);
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      const [, init] = fetchMock.mock.calls[0];
+      const reqHeaders = init?.headers as Record<string, string> | undefined;
+      expect(reqHeaders?.Accept ?? reqHeaders?.accept).toContain('text/event-stream');
+
+      const sentBody = JSON.parse(init.body as string);
+      expect(sentBody.dietaryPreferences).toEqual(['vegetarian']);
+      expect(sentBody.allergies).toEqual(['peanuts']);
+      expect(sentBody.dietaryNote).toBe('no cilantro');
+
+      expect(generateBtn).toBeDisabled();
+
+      streamController!.enqueue(
+        encoder.encode(`data: ${JSON.stringify({ type: 'progress', phase: 'provider_connected' })}\n\n`)
+      );
+
+      await waitFor(() => {
+        const progressEl = screen.getByTestId('meal-ideas-progress');
+        expect(progressEl).toHaveAttribute('aria-live', 'polite');
+        expect(progressEl).toHaveTextContent(/connected/i);
+      });
+      expect(generateBtn).toBeDisabled();
+
+      streamController!.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({ type: 'progress', phase: 'receiving_output', chunks: 4 })}\n\n`
+        )
+      );
+
+      await waitFor(() => {
+        const progressEl = screen.getByTestId('meal-ideas-progress');
+        expect(progressEl).toHaveTextContent(/4 chunks/i);
+      });
+      expect(generateBtn).toBeDisabled();
+
+      streamController!.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({
+            type: 'result',
+            data: {
+              ideas: [
+                {
+                  title: 'Tofu & Broccoli Garlic Bowl',
+                  prepMinutes: 14,
+                  summary: 'Vegetarian peanut-free bowl without cilantro.',
+                  items: [
+                    {
+                      name: 'Firm Tofu',
+                      grams: 200,
+                      per100g: { calories: 144, protein: 17, carbs: 3, fat: 8, fiber: 2 },
+                    },
+                  ],
+                },
+              ],
+            },
+          })}\n\n`
+        )
+      );
+      streamController!.close();
+
+      await waitFor(() => {
+        expect(screen.getByText('Tofu & Broccoli Garlic Bowl')).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('meal-ideas-progress')).not.toBeInTheDocument();
+      expect(generateBtn).not.toBeDisabled();
     });
   });
 });

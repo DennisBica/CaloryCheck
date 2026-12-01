@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server';
 import { getServerAiConfig, callVisionChatCompletion, AiServiceError } from '@/lib/ai/openai-compat';
 import { parseAiJsonResponse, AiMealScanResponseSchema } from '@/lib/ai/schemas';
+import { createProgressStreamResponse } from '@/lib/ai/progress-response';
+import { wantsProgressStream, type AiProgressPhase } from '@/lib/ai/meal-scan-progress';
 import { enrichMealItemsWithStaples } from '@/lib/foods/staples-search';
 import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
 export const maxDuration = 60;
+
+const PHOTO_INITIAL_TIMEOUT_MS = 45_000;
+const TEXT_INITIAL_TIMEOUT_MS = 30_000;
+const ACTIVE_STALL_TIMEOUT_MS = 25_000;
+const CHUNK_EMIT_INTERVAL_MS = 120;
+const CHUNK_EMIT_STEP = 4;
 
 export async function POST(request: Request) {
   return runDiagnosedRoute('ai_meal_scan', () => handlePost(request), {
@@ -85,18 +93,25 @@ async function handlePost(request: Request) {
     .filter(Boolean)
     .join('\n');
 
-  try {
-    const userContent = trimmedImage
-      ? [
-          { type: 'text', text: promptText },
-          {
-            type: 'image_url',
-            image_url: {
-              url: trimmedImage,
-            },
+  const initialTimeoutMs = trimmedImage ? PHOTO_INITIAL_TIMEOUT_MS : TEXT_INITIAL_TIMEOUT_MS;
+  const userContent = trimmedImage
+    ? [
+        { type: 'text', text: promptText },
+        {
+          type: 'image_url',
+          image_url: {
+            url: trimmedImage,
           },
-        ]
-      : promptText;
+        },
+      ]
+    : promptText;
+
+  const runMealScan = async (
+    emit?: (phase: AiProgressPhase, chunks?: number, message?: string) => void
+  ) => {
+    let lastChunkEmitAt = 0;
+    let lastEmittedChunks = 0;
+    let latestChunks = 0;
 
     const rawAiOutput = await callVisionChatCompletion(
       [
@@ -108,14 +123,61 @@ async function handlePost(request: Request) {
       {
         temperature: 0,
         maxTokens: 3200,
-        timeoutMs: 25000,
+        timeoutMs: initialTimeoutMs,
         signal: request.signal,
+        ...(emit
+          ? {
+              stream: true,
+              initialTimeoutMs,
+              stallTimeoutMs: ACTIVE_STALL_TIMEOUT_MS,
+              onPhase: (phase: AiProgressPhase) => {
+                if (phase === 'receiving_output') {
+                  return;
+                }
+                if (phase === 'finalizing' && latestChunks > lastEmittedChunks) {
+                  lastEmittedChunks = latestChunks;
+                  emit('receiving_output', latestChunks);
+                }
+                emit(phase);
+              },
+              onChunk: ({ chunks }: { chunks: number; bytes: number }) => {
+                latestChunks = chunks;
+                const now = Date.now();
+                if (
+                  chunks === 1 ||
+                  chunks - lastEmittedChunks >= CHUNK_EMIT_STEP ||
+                  now - lastChunkEmitAt >= CHUNK_EMIT_INTERVAL_MS
+                ) {
+                  lastEmittedChunks = chunks;
+                  lastChunkEmitAt = now;
+                  emit('receiving_output', chunks);
+                }
+              },
+            }
+          : {}),
       }
     );
 
-    const parsed = parseAiJsonResponse(rawAiOutput, AiMealScanResponseSchema);
-    const enrichedItems = await enrichMealItemsWithStaples(parsed.items);
-    return NextResponse.json({ items: enrichedItems }, { status: 200, headers: NO_STORE_HEADERS });
+    try {
+      const parsed = parseAiJsonResponse(rawAiOutput, AiMealScanResponseSchema);
+      const enrichedItems = await enrichMealItemsWithStaples(parsed.items);
+      return { items: enrichedItems };
+    } catch (err: unknown) {
+      if (err instanceof AiServiceError) {
+        throw err;
+      }
+      const message = err instanceof Error ? err.message : 'Failed to scan meal';
+      throw new AiServiceError(message, 422);
+    }
+  };
+
+  if (wantsProgressStream(request)) {
+    return createProgressStreamResponse((emit) => runMealScan(emit));
+  }
+
+  try {
+    const result = await runMealScan();
+    return NextResponse.json(result, { status: 200, headers: NO_STORE_HEADERS });
   } catch (err: unknown) {
     if (err instanceof AiServiceError) {
       return NextResponse.json(

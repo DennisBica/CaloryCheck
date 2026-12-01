@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Sparkles,
@@ -18,6 +18,11 @@ import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
 import { scaleNutrition } from '@/lib/nutrition/scaling';
 import { SyncUnlockCard } from '@/components/auth/sync-unlock-modal';
 import { triggerHaptic } from '@/lib/motion';
+import {
+  consumeProgressStream,
+  formatProgressPhaseLabel,
+  type AiProgressPhase,
+} from '@/lib/ai/meal-scan-progress';
 import type { AiMealIdea } from '@/lib/ai/schemas';
 import type { UserGoals } from '@/types/nutrition';
 
@@ -72,7 +77,10 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
   const [preferencePrompt, setPreferencePrompt] = useState('');
   const [ideas, setIdeas] = useState<AiMealIdea[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [ideasPhase, setIdeasPhase] = useState<AiProgressPhase | null>(null);
+  const [ideasChunks, setIdeasChunks] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const fallbackGoals: UserGoals = useMemo(
     () => ({
@@ -105,6 +113,26 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
     [logs, resolvedGoals]
   );
 
+  // Abort any in-flight stream when drawer closes or unmounts
+  useEffect(() => {
+    if (!open && abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setIsGenerating(false);
+      setIdeasPhase(null);
+      setIdeasChunks(0);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
+
   // Escape key to close drawer
   useEffect(() => {
     if (!open) return;
@@ -119,22 +147,39 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
 
   if (!open) return null;
 
+  const handleCancelGenerate = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsGenerating(false);
+    setIdeasPhase(null);
+    setIdeasChunks(0);
+  };
+
   const handleGenerateIdeas = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isGenerating) return;
 
     triggerHaptic(8);
     setIsGenerating(true);
+    setIdeasPhase('connecting');
+    setIdeasChunks(0);
     setErrorMsg(null);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
       // Ensure live Dexie data is used even if clicked immediately after mount before useLiveQuery settles
       let summaryToUse = dailySummary;
+      let activeGoals = userGoals;
       if (logs === undefined || userGoals === undefined) {
         const [freshLogs, freshGoals] = await Promise.all([
           db.foodLogs.where('date').equals(effectiveDate).toArray(),
           db.userGoals.get('active'),
         ]);
+        activeGoals = freshGoals;
         const effectiveGoals = resolveGoalsForDate(
           freshGoals ?? fallbackGoals,
           effectiveDate
@@ -150,42 +195,73 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
         fiber: summaryToUse.fiber.remaining,
       };
 
+      const profile = activeGoals?.profile;
+      const dietaryPreferences = Array.isArray(profile?.dietaryPreferences)
+        ? profile.dietaryPreferences.map((s) => s.trim()).filter(Boolean)
+        : [];
+      const allergies = Array.isArray(profile?.allergies)
+        ? profile.allergies.map((s) => s.trim()).filter(Boolean)
+        : [];
+      const dietaryNote =
+        typeof profile?.dietaryNote === 'string' ? profile.dietaryNote.trim() : '';
+
       const res = await fetch('/api/ai/meal-ideas', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/x-ndjson, application/json',
+        },
         body: JSON.stringify({
           remaining: remainingPayload,
           preferencePrompt: preferencePrompt.trim() || undefined,
+          ...(dietaryPreferences.length > 0 ? { dietaryPreferences } : {}),
+          ...(allergies.length > 0 ? { allergies } : {}),
+          ...(dietaryNote ? { dietaryNote } : {}),
         }),
+        signal: controller.signal,
       });
 
-      const data = await res.json().catch(() => ({}));
+      const data = await consumeProgressStream<{ ideas?: AiMealIdea[]; error?: string }>(res, {
+        onProgress: (phase, chunks) => {
+          setIdeasPhase(phase);
+          if (typeof chunks === 'number') {
+            setIdeasChunks(chunks);
+          }
+        },
+      });
 
-      if (res.status === 401) {
-        useLoggerStore.getState().setSyncAuthLocked(true);
-        throw new Error(
-          data.error ||
-            'Sync & AI locked. Enter your passphrase below to unlock and retry.'
-        );
-      }
-
-      if (!res.ok) {
-        throw new Error(
-          data.error || `Failed to generate meal ideas (status ${res.status})`
-        );
-      }
-
-      if (!Array.isArray(data.ideas) || data.ideas.length === 0) {
+      if (!Array.isArray(data?.ideas) || data.ideas.length === 0) {
         throw new Error('No meal ideas returned. Please try again.');
       }
 
       setIdeas(data.ideas as AiMealIdea[]);
     } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      const errStatus =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? (err as { status: number }).status
+          : undefined;
+      if (errStatus === 401) {
+        useLoggerStore.getState().setSyncAuthLocked(true);
+        setErrorMsg(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Sync & AI locked. Enter your passphrase below to unlock and retry.'
+        );
+        return;
+      }
       const msg =
         err instanceof Error ? err.message : 'Failed to generate meal ideas';
       setErrorMsg(msg);
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsGenerating(false);
+      setIdeasPhase(null);
+      setIdeasChunks(0);
     }
   };
 
@@ -390,7 +466,7 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
             >
               {isGenerating ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
                   <span>Generating meal ideas...</span>
                 </>
               ) : (
@@ -400,6 +476,33 @@ export function AiMealIdeasDrawer({ open, date, onClose }: AiMealIdeasDrawerProp
                 </>
               )}
             </button>
+
+            {isGenerating ? (
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-testid="meal-ideas-progress"
+                className="rounded-2xl bg-surface-sub border border-border px-3.5 py-2.5 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="w-2 h-2 rounded-full bg-[var(--macro-calories)] shrink-0 motion-safe:animate-pulse"
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs font-medium text-foreground tabular-nums truncate">
+                    {formatProgressPhaseLabel(ideasPhase ?? 'connecting', ideasChunks, 'meal-ideas')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelGenerate}
+                  className="tactile-press shrink-0 px-2.5 py-1 rounded-full bg-card border border-border text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
           </form>
 
           {/* 401 Inline Unlock Card */}

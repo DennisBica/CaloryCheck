@@ -10,21 +10,44 @@ export type AiProgressEvent<T> =
   | { type: 'result'; data: T }
   | { type: 'error'; error: string; status: number };
 
-export function formatProgressPhaseLabel(phase: AiProgressPhase, chunks?: number): string {
+export type AiProgressLabelMode = 'meal-scan' | 'meal-ideas';
+
+export function wantsProgressStream(request: Request): boolean {
+  const accept = (request.headers.get('accept') || '').toLowerCase();
+  if (accept.includes('text/event-stream') || accept.includes('application/x-ndjson')) {
+    return true;
+  }
+  try {
+    const url = new URL(request.url, 'http://localhost');
+    return url.searchParams.get('stream') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function formatProgressPhaseLabel(
+  phase: AiProgressPhase,
+  chunks?: number,
+  mode: AiProgressLabelMode = 'meal-scan'
+): string {
   switch (phase) {
     case 'connecting':
       return 'Connecting to AI provider...';
     case 'provider_connected':
       return 'Connected — waiting for model output...';
-    case 'receiving_output':
+    case 'receiving_output': {
+      const noun = mode === 'meal-ideas' ? 'meal ideas' : 'analysis';
       if (typeof chunks === 'number' && chunks > 0) {
-        return `Receiving analysis (${chunks} ${chunks === 1 ? 'chunk' : 'chunks'})...`;
+        return `Receiving ${noun} (${chunks} ${chunks === 1 ? 'chunk' : 'chunks'})...`;
       }
-      return 'Receiving analysis...';
+      return `Receiving ${noun}...`;
+    }
     case 'buffered_response':
       return 'Receiving complete response...';
     case 'finalizing':
-      return 'Finalizing nutrition details...';
+      return mode === 'meal-ideas'
+        ? 'Finalizing meal ideas...'
+        : 'Finalizing nutrition details...';
   }
 }
 
@@ -36,7 +59,13 @@ function createStatusError(message: string, status: number): Error & { status: n
 
 function parseEventLine<T>(rawLine: string): AiProgressEvent<T> | null {
   const trimmed = rawLine.trim();
-  if (!trimmed || trimmed.startsWith(':')) {
+  if (
+    !trimmed ||
+    trimmed.startsWith(':') ||
+    trimmed.startsWith('event:') ||
+    trimmed.startsWith('id:') ||
+    trimmed.startsWith('retry:')
+  ) {
     return null;
   }
 
@@ -71,15 +100,21 @@ export async function consumeProgressStream<T>(
       : '';
 
   if (contentType.includes('application/json') || !response.body) {
-    const rawText = await response.text().catch(() => '');
-    let jsonBody: unknown;
-    try {
-      jsonBody = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      throw createStatusError(
-        rawText.trim() || response.statusText || 'AI request failed',
-        response.status || 502
-      );
+    let rawText = '';
+    let jsonBody: unknown = null;
+
+    if (typeof response.text === 'function') {
+      rawText = await response.text().catch(() => '');
+      try {
+        jsonBody = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        throw createStatusError(
+          rawText.trim() || response.statusText || 'AI request failed',
+          response.status || 502
+        );
+      }
+    } else if (typeof response.json === 'function') {
+      jsonBody = await response.json().catch(() => null);
     }
 
     if (!response.ok) {
@@ -102,8 +137,22 @@ export async function consumeProgressStream<T>(
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => response.statusText);
-    throw createStatusError(text || response.statusText || 'AI request failed', response.status);
+    const text =
+      typeof response.text === 'function'
+        ? await response.text().catch(() => response.statusText)
+        : response.statusText;
+    let errorMessage = text || response.statusText || 'AI request failed';
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: unknown };
+        if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string' && parsed.error.trim()) {
+          errorMessage = parsed.error;
+        }
+      } catch {
+        // Keep plain text error message
+      }
+    }
+    throw createStatusError(errorMessage, response.status || 500);
   }
 
   const reader = response.body.getReader();

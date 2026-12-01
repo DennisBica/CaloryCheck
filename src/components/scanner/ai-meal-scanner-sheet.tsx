@@ -23,6 +23,11 @@ import { scaleNutrition } from '@/lib/nutrition/scaling';
 import { RDA_MICRONUTRIENT_METADATA } from '@/lib/nutrition/daily-summary';
 import { compressImageToJpeg } from '@/lib/media/image-compress';
 import { loadStaples } from '@/lib/foods/staples-search';
+import {
+  consumeProgressStream,
+  formatProgressPhaseLabel,
+  type AiProgressPhase,
+} from '@/lib/ai/meal-scan-progress';
 import { SyncUnlockCard } from '@/components/auth/sync-unlock-modal';
 import { RecipeBuilderModal } from '@/components/recipes/recipe-builder-modal';
 import { HitlIngredientRow } from './hitl-ingredient-row';
@@ -55,7 +60,7 @@ const MEAL_SCAN_JPEG_QUALITY = 0.72;
 const CLIENT_SCAN_CACHE_LIMIT = 16;
 const SPECULATIVE_SCAN_DEBOUNCE_MS = 600;
 const MAX_SCAN_RETRY_ATTEMPTS = 2;
-const CLIENT_SCAN_TIMEOUT_MS = 35_000;
+const CLIENT_SCAN_TIMEOUT_MS = 65_000;
 const CLIENT_RETRY_BASE_DELAY_MS = 1500;
 const CLIENT_RETRY_MAX_DELAY_MS = 8000;
 const RETRYABLE_SCAN_STATUSES = new Set([408, 422, 429, 500, 502, 503, 504]);
@@ -224,6 +229,8 @@ export function AiMealScannerSheet({
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [contextPrompt, setContextPrompt] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [scanPhase, setScanPhase] = useState<AiProgressPhase | null>(null);
+  const [scanChunks, setScanChunks] = useState(0);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -256,6 +263,8 @@ export function AiMealScannerSheet({
     promise: Promise<AiDraftItem[]>;
     controller: AbortController;
     isSpeculative: boolean;
+    phase: AiProgressPhase | null;
+    chunks: number;
   } | null>(null);
 
   // Sync draft data into local stage 1 state if present
@@ -279,6 +288,8 @@ export function AiMealScannerSheet({
     setPrevOpen(open);
     if (!open) {
       setIsAnalyzing(false);
+      setScanPhase(null);
+      setScanChunks(0);
       setRetryAttempt(0);
       setIsRefining(false);
       setScanError(null);
@@ -325,6 +336,8 @@ export function AiMealScannerSheet({
       if (activeInFlight && activeInFlight.key === cacheKey) {
         if (!speculative) {
           activeInFlight.isSpeculative = false;
+          setScanPhase(activeInFlight.phase ?? 'connecting');
+          setScanChunks(activeInFlight.chunks);
         }
         const items = await activeInFlight.promise;
         return cloneDraftItems(items);
@@ -337,6 +350,22 @@ export function AiMealScannerSheet({
 
       const controller = new AbortController();
       const maxRetries = speculative ? 0 : MAX_SCAN_RETRY_ATTEMPTS;
+
+      const updateProgress = (phase: AiProgressPhase, chunks?: number) => {
+        const current = inFlightScanRef.current;
+        if (current && current.controller === controller) {
+          current.phase = phase;
+          if (typeof chunks === 'number') {
+            current.chunks = chunks;
+          }
+          if (!current.isSpeculative) {
+            setScanPhase(phase);
+            if (typeof chunks === 'number') {
+              setScanChunks(chunks);
+            }
+          }
+        }
+      };
 
       const promise = (async (): Promise<AiDraftItem[]> => {
         const requestBody: { imageDataUrl?: string; contextPrompt?: string } = {};
@@ -351,6 +380,8 @@ export function AiMealScannerSheet({
         while (true) {
           if (!speculative) {
             setRetryAttempt(attempt);
+            setScanPhase('connecting');
+            setScanChunks(0);
           }
 
           const attemptController = new AbortController();
@@ -362,20 +393,67 @@ export function AiMealScannerSheet({
             attemptController.abort();
           }, CLIENT_SCAN_TIMEOUT_MS);
 
-          let res: Response;
+          let res: Response | null = null;
+          let data: { items?: Partial<AiDraftItem>[]; error?: string };
           try {
             res = await fetch('/api/ai/meal-scan', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'text/event-stream, application/x-ndjson, application/json',
+              },
               body: JSON.stringify(requestBody),
               signal: attemptController.signal,
             });
-          } catch (err: unknown) {
-            clearTimeout(timeoutId);
-            controller.signal.removeEventListener('abort', onOuterAbort);
 
+            data = await consumeProgressStream<{ items?: Partial<AiDraftItem>[]; error?: string }>(
+              res,
+              {
+                onProgress: (phase, chunks) => {
+                  updateProgress(phase, chunks);
+                },
+              }
+            );
+          } catch (err: unknown) {
             if (controller.signal.aborted) {
               throw new DOMException('Aborted', 'AbortError');
+            }
+
+            const errStatus =
+              typeof (err as { status?: unknown })?.status === 'number'
+                ? (err as { status: number }).status
+                : res && !res.ok
+                  ? res.status
+                  : undefined;
+
+            if (errStatus === 401) {
+              useLoggerStore.getState().setSyncAuthLocked(true);
+              const authMsg =
+                err instanceof Error && err.message
+                  ? err.message
+                  : 'Sync & AI locked. Enter your passphrase below to unlock and retry.';
+              throw new Error(authMsg);
+            }
+
+            if (errStatus !== undefined) {
+              const errMsg =
+                err instanceof Error && err.message
+                  ? err.message
+                  : `Meal scan failed with status ${errStatus}`;
+              const canRetry =
+                attempt < maxRetries &&
+                !controller.signal.aborted &&
+                RETRYABLE_SCAN_STATUSES.has(errStatus) &&
+                !isPermanentConfigError(errStatus, errMsg);
+
+              if (canRetry) {
+                const delayMs = parseClientRetryDelayMs(res?.headers, attempt);
+                attempt += 1;
+                await waitWithAbort(delayMs, controller.signal);
+                continue;
+              }
+
+              throw new Error(errMsg);
             }
 
             if (attempt < maxRetries) {
@@ -398,36 +476,9 @@ export function AiMealScannerSheet({
             controller.signal.removeEventListener('abort', onOuterAbort);
           }
 
-          const data = await res.json().catch(() => ({}));
-
-          if (res.status === 401) {
-            useLoggerStore.getState().setSyncAuthLocked(true);
-            throw new Error(
-              data.error || 'Sync & AI locked. Enter your passphrase below to unlock and retry.'
-            );
-          }
-
-          if (!res.ok) {
-            const errMsg = data.error || `Meal scan failed with status ${res.status}`;
-            const canRetry =
-              attempt < maxRetries &&
-              !controller.signal.aborted &&
-              RETRYABLE_SCAN_STATUSES.has(res.status) &&
-              !isPermanentConfigError(res.status, errMsg);
-
-            if (canRetry) {
-              const delayMs = parseClientRetryDelayMs(res.headers, attempt);
-              attempt += 1;
-              await waitWithAbort(delayMs, controller.signal);
-              continue;
-            }
-
-            throw new Error(errMsg);
-          }
-
-          if (!Array.isArray(data.items) || data.items.length === 0) {
+          if (!Array.isArray(data?.items) || data.items.length === 0) {
             if (attempt < maxRetries && !controller.signal.aborted) {
-              const delayMs = parseClientRetryDelayMs(res.headers, attempt);
+              const delayMs = parseClientRetryDelayMs(res?.headers, attempt);
               attempt += 1;
               await waitWithAbort(delayMs, controller.signal);
               continue;
@@ -475,6 +526,8 @@ export function AiMealScannerSheet({
         promise,
         controller,
         isSpeculative: speculative,
+        phase: 'connecting',
+        chunks: 0,
       };
 
       const items = await promise;
@@ -701,6 +754,8 @@ export function AiMealScannerSheet({
     if (!effectiveImage && !trimmedContext) return;
 
     setIsAnalyzing(true);
+    setScanPhase('connecting');
+    setScanChunks(0);
     setScanError(null);
 
     try {
@@ -720,8 +775,21 @@ export function AiMealScannerSheet({
       setScanError(msg);
     } finally {
       setIsAnalyzing(false);
+      setScanPhase(null);
+      setScanChunks(0);
       setRetryAttempt(0);
     }
+  };
+
+  const handleCancelScan = () => {
+    if (inFlightScanRef.current) {
+      inFlightScanRef.current.controller.abort();
+      inFlightScanRef.current = null;
+    }
+    setIsAnalyzing(false);
+    setScanPhase(null);
+    setScanChunks(0);
+    setRetryAttempt(0);
   };
 
   // Manual draft creation without photo
@@ -944,6 +1012,7 @@ export function AiMealScannerSheet({
                 <button
                   type="button"
                   onClick={() => {
+                    handleCancelScan();
                     setImageDataUrl(null);
                     setScanError(null);
                   }}
@@ -1014,6 +1083,7 @@ export function AiMealScannerSheet({
                   role="tab"
                   aria-selected={inputMode === 'photo'}
                   onClick={() => {
+                    handleCancelScan();
                     setInputMode('photo');
                     setScanError(null);
                   }}
@@ -1031,6 +1101,7 @@ export function AiMealScannerSheet({
                   role="tab"
                   aria-selected={inputMode === 'text'}
                   onClick={() => {
+                    handleCancelScan();
                     setInputMode('text');
                     setImageDataUrl(null);
                     setScanError(null);
@@ -1184,20 +1255,47 @@ export function AiMealScannerSheet({
                   >
                     {isAnalyzing ? (
                       <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
                         <span>
                           {retryAttempt > 0
-                            ? `Retrying meal scan (attempt ${retryAttempt + 1} of ${MAX_SCAN_RETRY_ATTEMPTS + 1})...`
-                            : 'Analyzing meal description...'}
+                            ? `Retrying scan (${retryAttempt + 1}/${MAX_SCAN_RETRY_ATTEMPTS + 1})...`
+                            : 'Analyzing meal...'}
                         </span>
                       </>
                     ) : (
                       <>
-                        <Sparkles className="w-4 h-4" />
+                        <Sparkles className="w-4 h-4" aria-hidden="true" />
                         <span>Analyze Meal</span>
                       </>
                     )}
                   </button>
+
+                  {isAnalyzing ? (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      aria-atomic="true"
+                      data-testid="meal-scan-progress"
+                      className="rounded-2xl bg-surface-sub border border-border px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full bg-[var(--macro-calories)] shrink-0 motion-safe:animate-pulse"
+                          aria-hidden="true"
+                        />
+                        <span className="text-xs font-medium text-foreground tabular-nums truncate">
+                          {formatProgressPhaseLabel(scanPhase ?? 'connecting', scanChunks, 'meal-scan')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCancelScan}
+                        className="tactile-press shrink-0 px-2.5 py-1 rounded-full bg-card border border-border text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               )}
 
@@ -1299,20 +1397,47 @@ export function AiMealScannerSheet({
                 >
                   {isAnalyzing ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
                       <span>
                         {retryAttempt > 0
-                          ? `Retrying meal scan (attempt ${retryAttempt + 1} of ${MAX_SCAN_RETRY_ATTEMPTS + 1})...`
-                          : 'Analyzing meal with your notes...'}
+                          ? `Retrying scan (${retryAttempt + 1}/${MAX_SCAN_RETRY_ATTEMPTS + 1})...`
+                          : 'Analyzing meal...'}
                       </span>
                     </>
                   ) : (
                     <>
-                      <Sparkles className="w-4 h-4" />
+                      <Sparkles className="w-4 h-4" aria-hidden="true" />
                       <span>Analyze Meal</span>
                     </>
                   )}
                 </button>
+
+                {isAnalyzing ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    data-testid="meal-scan-progress"
+                    className="rounded-2xl bg-surface-sub border border-border px-3.5 py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full bg-[var(--macro-calories)] shrink-0 motion-safe:animate-pulse"
+                        aria-hidden="true"
+                      />
+                      <span className="text-xs font-medium text-foreground tabular-nums truncate">
+                        {formatProgressPhaseLabel(scanPhase ?? 'connecting', scanChunks, 'meal-scan')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCancelScan}
+                      className="tactile-press shrink-0 px-2.5 py-1 rounded-full bg-card border border-border text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : null}
 
                 <div className="text-center pt-1">
                   <button
