@@ -201,6 +201,154 @@ function parseOptionalNum(val: unknown): number | undefined {
 // 1. Live Open Food Facts (world + optional regional host)
 // ============================================================================
 
+const LUCENE_SPECIAL_CHARS_RE = /[+\-!(){}[\]^"~*?:\\/|&]/g;
+const VALID_OFF_BARCODE_RE = /^\d{8,14}$/;
+const MAX_OFF_INDEX_PRODUCT_FETCHES = 6;
+
+export class OffSearchHttpError extends Error {
+  readonly host: string;
+  readonly status: number;
+
+  constructor(host: string, status: number) {
+    super(`OFF (${host}) returned ${status}`);
+    this.name = 'OffSearchHttpError';
+    this.host = host;
+    this.status = status;
+  }
+}
+
+function escapeLuceneQuery(query: string): string {
+  return query.replace(LUCENE_SPECIAL_CHARS_RE, '\\$&');
+}
+
+function isValidSearchFoodItem(item: FoodItem | null): item is FoodItem {
+  if (!item || item.name === 'Unknown Food') return false;
+  const { calories, protein, carbs, fat } = item.nutrientsPerBasis;
+  return !(calories === 0 && protein === 0 && carbs === 0 && fat === 0);
+}
+
+function mapOffProductsToFoodItems(rawProducts: unknown[], regionTag?: string): FoodItem[] {
+  const items: FoodItem[] = [];
+  const seenIds = new Set<string>();
+
+  for (const raw of rawProducts) {
+    if (!raw || typeof raw !== 'object') continue;
+    const prod = raw as OffProduct & { code?: string };
+    const code = typeof prod.code === 'string' ? prod.code.trim() : '';
+    if (!code) continue;
+
+    const parsed = parseOffProduct(code, { status: 1, product: prod });
+    if (!isValidSearchFoodItem(parsed)) continue;
+
+    if (regionTag && !parsed.region) {
+      parsed.region = regionTag;
+    }
+    parsed.accuracyTier = 4;
+
+    if (!seenIds.has(parsed.id)) {
+      seenIds.add(parsed.id);
+      items.push(enrichItem(parsed));
+    }
+  }
+
+  return items;
+}
+
+/**
+ * Fallback search against Open Food Facts' Search-a-licious index (`search.openfoodfacts.org/search`)
+ * followed by bounded parallel `/api/v2/product/<code>.json` lookups (up to 6 unique valid barcodes).
+ */
+export async function searchOffIndexProducts(
+  query: string,
+  signal?: AbortSignal,
+  _region?: string,
+  limit = MAX_OFF_INDEX_PRODUCT_FETCHES
+): Promise<Array<OffProduct & { code: string }>> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const maxCodes = Number.isFinite(limit)
+    ? Math.max(1, Math.min(MAX_OFF_INDEX_PRODUCT_FETCHES, Math.round(limit)))
+    : MAX_OFF_INDEX_PRODUCT_FETCHES;
+
+  const targetUrl = new URL('https://search.openfoodfacts.org/search');
+  targetUrl.searchParams.set('q', escapeLuceneQuery(trimmed));
+  targetUrl.searchParams.set('page_size', '12');
+  targetUrl.searchParams.set('fields', 'code,obsolete');
+
+  const res = await fetchWithTimeout(
+    targetUrl.toString(),
+    {
+      method: 'GET',
+      headers: {
+        'User-Agent': OFF_USER_AGENT,
+        Accept: 'application/json',
+      },
+    },
+    signal
+  );
+
+  if (!res.ok) {
+    throw new OffSearchHttpError('search.openfoodfacts.org', res.status);
+  }
+
+  const data = (await res.json()) as {
+    hits?: Array<{ code?: unknown; obsolete?: unknown }>;
+    products?: Array<{ code?: unknown; obsolete?: unknown }>;
+  };
+  const rawHits = Array.isArray(data?.hits)
+    ? data.hits
+    : Array.isArray(data?.products)
+      ? data.products
+      : [];
+
+  const codes: string[] = [];
+  const seenCodes = new Set<string>();
+
+  for (const hit of rawHits) {
+    if (!hit || typeof hit !== 'object') continue;
+    const isObsolete =
+      hit.obsolete === true ||
+      hit.obsolete === 1 ||
+      (typeof hit.obsolete === 'string' && hit.obsolete.toLowerCase() === 'true');
+    if (isObsolete) continue;
+
+    const code =
+      typeof hit.code === 'string'
+        ? hit.code.trim()
+        : typeof hit.code === 'number'
+          ? String(hit.code)
+          : '';
+    if (!VALID_OFF_BARCODE_RE.test(code)) continue;
+    if (seenCodes.has(code)) continue;
+
+    seenCodes.add(code);
+    codes.push(code);
+    if (codes.length >= maxCodes) break;
+  }
+
+  if (codes.length === 0) return [];
+
+  const settled = await Promise.allSettled(codes.map((code) => fetchOffProduct(code, signal)));
+
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException('Aborted', 'AbortError');
+  }
+
+  const products: Array<OffProduct & { code: string }> = [];
+  for (const result of settled) {
+    if (result.status !== 'fulfilled' || !result.value) continue;
+    const product = result.value;
+    const parsed = parseOffProduct(product.code, { status: 1, product });
+    if (!isValidSearchFoodItem(parsed)) continue;
+    products.push(product);
+  }
+
+  return products;
+}
+
 async function fetchOffHostSearch(
   host: string,
   query: string,
@@ -228,55 +376,26 @@ async function fetchOffHostSearch(
   );
 
   if (!res.ok) {
-    throw new Error(`OFF (${host}) returned ${res.status}`);
+    throw new OffSearchHttpError(host, res.status);
   }
 
   const data = (await res.json()) as { products?: unknown[] };
   const rawProducts = Array.isArray(data?.products) ? data.products : [];
-  const items: FoodItem[] = [];
-  const seenIds = new Set<string>();
-
-  for (const raw of rawProducts) {
-    if (!raw || typeof raw !== 'object') continue;
-    const prod = raw as OffProduct & { code?: string };
-    const code = typeof prod.code === 'string' ? prod.code.trim() : '';
-    if (!code) continue;
-
-    const parsed = parseOffProduct(code, { status: 1, product: prod });
-    if (!parsed || parsed.name === 'Unknown Food') continue;
-
-    const { calories, protein, carbs, fat } = parsed.nutrientsPerBasis;
-    if (calories === 0 && protein === 0 && carbs === 0 && fat === 0) continue;
-
-    if (regionTag && !parsed.region) {
-      parsed.region = regionTag;
-    }
-    parsed.accuracyTier = 4;
-
-    if (!seenIds.has(parsed.id)) {
-      seenIds.add(parsed.id);
-      items.push(enrichItem(parsed));
-    }
-  }
-
-  return items;
+  return mapOffProductsToFoodItems(rawProducts, regionTag);
 }
 
-async function searchOffLive(
+async function searchOffLegacy(
   query: string,
-  region?: string,
+  cleanRegion: string,
+  regionTag: string | undefined,
   signal?: AbortSignal
 ): Promise<FoodItem[]> {
-  const cleanRegion = (region ?? '').trim().toLowerCase();
-  const hasRegionalHost = /^[a-z]{2}$/.test(cleanRegion) && cleanRegion !== 'us';
-
-  if (!hasRegionalHost) {
+  if (!regionTag) {
     return fetchOffHostSearch('world.openfoodfacts.org', query, undefined, signal);
   }
 
-  const regionUpper = cleanRegion.toUpperCase();
   const settled = await Promise.allSettled([
-    fetchOffHostSearch(`${cleanRegion}.openfoodfacts.org`, query, regionUpper, signal),
+    fetchOffHostSearch(`${cleanRegion}.openfoodfacts.org`, query, regionTag, signal),
     fetchOffHostSearch('world.openfoodfacts.org', query, undefined, signal),
   ]);
 
@@ -298,6 +417,30 @@ async function searchOffLive(
   }
 
   return combined;
+}
+
+async function searchOffLive(
+  query: string,
+  region?: string,
+  signal?: AbortSignal
+): Promise<FoodItem[]> {
+  const cleanRegion = (region ?? '').trim().toLowerCase();
+  const hasRegionalHost = /^[a-z]{2}$/.test(cleanRegion) && cleanRegion !== 'us';
+  const regionTag = hasRegionalHost ? cleanRegion.toUpperCase() : undefined;
+
+  try {
+    return await searchOffLegacy(query, cleanRegion, regionTag, signal);
+  } catch (error) {
+    if (
+      !signal?.aborted &&
+      error instanceof OffSearchHttpError &&
+      error.status >= 500
+    ) {
+      const products = await searchOffIndexProducts(query, signal, region);
+      return mapOffProductsToFoodItems(products, regionTag);
+    }
+    throw error;
+  }
 }
 
 // ============================================================================
@@ -955,7 +1098,13 @@ export async function searchLiveProviders(
   return result;
 }
 
-async function lookupOffBarcode(code: string, signal?: AbortSignal): Promise<FoodItem | null> {
+/**
+ * Fetches a single Open Food Facts v2 product record by barcode.
+ */
+export async function fetchOffProduct(
+  code: string,
+  signal?: AbortSignal
+): Promise<(OffProduct & { code: string }) | null> {
   const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=${OFF_PRODUCT_FIELDS}`;
   const res = await fetchWithTimeout(
     url,
@@ -970,8 +1119,33 @@ async function lookupOffBarcode(code: string, signal?: AbortSignal): Promise<Foo
   );
 
   if (!res.ok) return null;
-  const data = await res.json();
-  const item = parseOffProduct(code, data);
+  const data = (await res.json()) as {
+    status?: number;
+    code?: string;
+    product?: OffProduct;
+  };
+  if (!data || data.status === 0 || !data.product || typeof data.product !== 'object') {
+    return null;
+  }
+
+  const resolvedCode =
+    typeof data.product.code === 'string' && data.product.code.trim()
+      ? data.product.code.trim()
+      : typeof data.code === 'string' && data.code.trim()
+        ? data.code.trim()
+        : code;
+
+  return {
+    ...data.product,
+    code: resolvedCode,
+  };
+}
+
+async function lookupOffBarcode(code: string, signal?: AbortSignal): Promise<FoodItem | null> {
+  const product = await fetchOffProduct(code, signal);
+  if (!product) return null;
+
+  const item = parseOffProduct(code, { status: 1, product });
   if (!item) return null;
 
   item.accuracyTier = 4;

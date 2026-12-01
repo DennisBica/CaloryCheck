@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { OffSearchHttpError, searchOffIndexProducts } from '@/lib/foods/live-providers';
 
 const OFF_SEARCH_FIELDS = [
   'code',
@@ -45,6 +46,12 @@ export async function GET(request: NextRequest) {
   targetUrl.searchParams.set('fields', OFF_SEARCH_FIELDS);
 
   const controller = new AbortController();
+  const onRequestAbort = () => controller.abort(request.signal.reason);
+  if (request.signal.aborted) {
+    controller.abort(request.signal.reason);
+  } else {
+    request.signal.addEventListener('abort', onRequestAbort, { once: true });
+  }
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
@@ -59,6 +66,24 @@ export async function GET(request: NextRequest) {
     });
 
     if (!upstreamRes.ok) {
+      if (upstreamRes.status >= 500 && !request.signal.aborted && !controller.signal.aborted) {
+        const products = await searchOffIndexProducts(
+          query,
+          controller.signal,
+          country === 'ph' ? 'ph' : undefined,
+          Math.min(pageSize, 6)
+        );
+        return NextResponse.json(
+          { products },
+          {
+            status: 200,
+            headers: {
+              'Cache-Control': 'public, max-age=3600',
+            },
+          }
+        );
+      }
+
       return NextResponse.json(
         { error: `Open Food Facts upstream error: ${upstreamRes.status}` },
         { status: upstreamRes.status === 429 ? 429 : 502 }
@@ -73,12 +98,19 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
+    if (err instanceof OffSearchHttpError) {
+      return NextResponse.json(
+        { error: `Open Food Facts upstream error: ${err.status}` },
+        { status: err.status === 429 ? 429 : 502 }
+      );
+    }
+    const isAbort = (err instanceof Error && err.name === 'AbortError') || controller.signal.aborted;
     return NextResponse.json(
       { error: isAbort ? 'Open Food Facts request timed out.' : 'Failed to fetch from Open Food Facts.' },
       { status: isAbort ? 504 : 502 }
     );
   } finally {
     clearTimeout(timeoutId);
+    request.signal.removeEventListener('abort', onRequestAbort);
   }
 }
