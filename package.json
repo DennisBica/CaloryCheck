@@ -1,6 +1,6 @@
 {
   "name": "opencalory",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "scripts": {
     "predev": "node scripts/bundle-catalog-worker.mjs",
