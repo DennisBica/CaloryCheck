@@ -263,7 +263,7 @@ export default function HomePage() {
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2.5">
                 <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground truncate">Dashboard</h1>
-                <span className="text-xs font-medium text-muted-foreground hidden sm:inline">openCalory</span>
+                <span className="text-xs font-medium text-muted-foreground hidden sm:inline">CaloryCheck</span>
               </div>
               <div className="flex items-center gap-1.5 min-w-0 mt-1">
                 <DatePickerPopover

@@ -23,7 +23,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "openCalory - Adherence-Neutral Macro & Calorie Tracker",
+  title: "CaloryCheck - Adherence-Neutral Macro & Calorie Tracker",
   description: "100% free, offline-first calorie and macro tracking with AI meal scanning and adherence-neutral analytics.",
   manifest: "/manifest.webmanifest",
   icons: {
@@ -36,7 +36,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "openCalory",
+    title: "CaloryCheck",
   },
   formatDetection: {
     telephone: false,
