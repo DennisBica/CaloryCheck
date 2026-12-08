@@ -565,7 +565,7 @@ describe('aggregateDailySummary & Adherence-Neutral Analytics', () => {
 
       // Header & MacroFactor Pics 1-4 dashboard checks
       expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
-      expect(screen.getByText('openCalory')).toBeInTheDocument();
+      expect(screen.getByText('CaloryCheck')).toBeInTheDocument();
       expect(screen.getByText('Daily Nutrition')).toBeInTheDocument();
       expect(screen.getByText('Food Logging')).toBeInTheDocument();
       expect(screen.getByText('7-Day Pace')).toBeInTheDocument();
