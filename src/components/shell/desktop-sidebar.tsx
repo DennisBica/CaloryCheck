@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useLoggerStore } from "@/stores/logger-store";
 import { useLocalOnlyConfig } from "@/lib/config/local-only";
+import { useUiPreferences } from "@/lib/config/ui-preferences";
 import { SPRING_PILL, SPRING_SNAPPY, triggerHaptic } from "@/lib/motion";
 import type { QuickActionType } from "./quick-action-dock";
 
@@ -46,6 +47,8 @@ export function DesktopSidebar({
   const pathname = usePathname() ?? "/";
   const setCommandPaletteOpen = useLoggerStore((s) => s.setCommandPaletteOpen);
   const { isLocalOnly } = useLocalOnlyConfig();
+  const { showAiActions } = useUiPreferences();
+  const showAiScan = !isLocalOnly && showAiActions;
   const [isDesktop, setIsDesktop] = useState(false);
 
   useEffect(() => {
@@ -145,7 +148,7 @@ export function DesktopSidebar({
             </kbd>
           </motion.button>
 
-          <div className={`grid gap-1.5 ${isLocalOnly ? "grid-cols-1" : "grid-cols-2"}`}>
+          <div className={`grid gap-1.5 ${showAiScan ? "grid-cols-2" : "grid-cols-1"}`}>
             <motion.button
               type="button"
               onClick={() => {
@@ -161,7 +164,7 @@ export function DesktopSidebar({
               <ScanBarcode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Barcode</span>
             </motion.button>
-            {!isLocalOnly && (
+            {showAiScan && (
               <motion.button
                 type="button"
                 onClick={() => {
