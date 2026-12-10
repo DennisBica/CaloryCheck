@@ -17,6 +17,7 @@ import { offsetIsoDate } from '@/lib/recipes/recipe-builder';
 import { MacroBentoGrid, type DayNutritionPoint } from '@/components/dashboard/macro-bento-grid';
 import { HabitsAnalyticsGrid, type LoggedDayDot } from '@/components/dashboard/habits-analytics-grid';
 import { MicronutrientPanel } from '@/components/dashboard/micronutrient-panel';
+import { BackupReminderBanner } from '@/components/dashboard/backup-reminder-banner';
 import { AppShell } from '@/components/shell/app-shell';
 import { SettingsHeaderLink } from '@/components/shell/settings-header-link';
 import { DatePickerPopover } from '@/components/log/date-picker-popover';
@@ -132,6 +133,7 @@ export default function HomePage() {
   const resolvedActiveGoals = useMemo(() => resolveGoalsForDate(activeGoals, activeDate), [activeGoals, activeDate]);
   const safeRangeLogs = useMemo(() => rangeLogs ?? [], [rangeLogs]);
   const safeWeightLogs = useMemo(() => weightLogs ?? [], [weightLogs]);
+  const hasLoggedData = safeRangeLogs.length > 0 || safeWeightLogs.length > 0;
 
   const adaptive = useMemo(
     () => computeAdaptiveTdee({ weights: safeWeightLogs, foodLogs: safeRangeLogs, goals: activeGoals, today: activeDate }),
@@ -365,6 +367,8 @@ export default function HomePage() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        <BackupReminderBanner hasLoggedData={hasLoggedData} />
 
         <div style={{ viewTransitionName: 'date-stage' }} className="space-y-5 sm:space-y-6">
           <div key={`bento-${activeDate}`} className={`grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 lg:gap-6 md:items-stretch ${dateSlideClass}`}>
