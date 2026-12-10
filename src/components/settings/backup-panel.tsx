@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { Download, Upload, AlertCircle, CheckCircle2, Database, ShieldAlert, FileSpreadsheet, X } from "lucide-react";
-import { exportBackupJson, importBackupJson } from "@/lib/db/backup";
+import { exportBackupJson, importBackupJson, recordBackupExportTimestamp } from "@/lib/db/backup";
 import { buildFoodLogsCsv, buildDailySummaryCsv, buildWeightLogsCsv } from "@/lib/db/csv-export";
 import { db } from "@/lib/db/opencalory-db";
 import { DEFAULT_RDA_MICROS } from "@/lib/nutrition/goals";
@@ -105,6 +105,7 @@ export function BackupPanel({ className }: { className?: string }) {
       setStatusMessage(null);
       setStatusType(null);
       downloadTextFile(await exportBackupJson(), `opencalory-backup-${new Date().toISOString().slice(0, 10)}.json`, "application/json");
+      recordBackupExportTimestamp();
       setStatusType("success");
       setStatusMessage("Backup exported successfully!");
     } catch (err) {

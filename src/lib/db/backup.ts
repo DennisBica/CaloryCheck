@@ -111,15 +111,186 @@ export interface ImportBackupResult {
   syncPending?: boolean;
 }
 
+export const LAST_BACKUP_STORAGE_KEY = 'calorycheck_last_backup_at';
+export const BACKUP_REMINDER_SNOOZE_KEY = 'calorycheck_backup_reminder_snooze_until';
+export const BACKUP_REMINDER_INTERVAL_DAYS = 7;
+export const BACKUP_REMINDER_INTERVAL_MS = BACKUP_REMINDER_INTERVAL_DAYS * 24 * 60 * 60 * 1000;
+export const BACKUP_REMINDER_SNOOZE_MS = 24 * 60 * 60 * 1000;
+
+export interface BackupReminderSnapshot {
+  hydrated: boolean;
+  lastBackupAt: number | null;
+  snoozeUntil: number | null;
+}
+
+const SERVER_BACKUP_REMINDER_SNAPSHOT: BackupReminderSnapshot = {
+  hydrated: false,
+  lastBackupAt: null,
+  snoozeUntil: null,
+};
+
+type BackupReminderListener = () => void;
+const backupReminderListeners = new Set<BackupReminderListener>();
+let backupStorageListenerAttached = false;
+let cachedBackupReminderSnapshot: BackupReminderSnapshot = {
+  hydrated: true,
+  lastBackupAt: null,
+  snoozeUntil: null,
+};
+
+function readStoredTimestamp(key: string): number | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredTimestamp(key: string, value: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, String(Math.floor(value)));
+  } catch {
+    // Ignore storage errors (private mode / quota)
+  }
+}
+
+function removeStoredKey(key: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function notifyBackupReminderListeners(): void {
+  for (const listener of backupReminderListeners) {
+    listener();
+  }
+}
+
+function handleBackupStorageEvent(event: StorageEvent): void {
+  if (
+    event.key === null ||
+    event.key === LAST_BACKUP_STORAGE_KEY ||
+    event.key === BACKUP_REMINDER_SNOOZE_KEY
+  ) {
+    notifyBackupReminderListeners();
+  }
+}
+
+export function subscribeBackupReminderState(listener: BackupReminderListener): () => void {
+  backupReminderListeners.add(listener);
+  if (
+    typeof window !== 'undefined' &&
+    !backupStorageListenerAttached &&
+    typeof window.addEventListener === 'function'
+  ) {
+    window.addEventListener('storage', handleBackupStorageEvent);
+    backupStorageListenerAttached = true;
+  }
+  return () => {
+    backupReminderListeners.delete(listener);
+    if (
+      backupReminderListeners.size === 0 &&
+      backupStorageListenerAttached &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('storage', handleBackupStorageEvent);
+      backupStorageListenerAttached = false;
+    }
+  };
+}
+
+export function getLastBackupAt(): number | null {
+  return readStoredTimestamp(LAST_BACKUP_STORAGE_KEY);
+}
+
+export function getBackupReminderSnoozeUntil(): number | null {
+  return readStoredTimestamp(BACKUP_REMINDER_SNOOZE_KEY);
+}
+
+export function recordBackupExportTimestamp(timestamp: number = Date.now()): void {
+  writeStoredTimestamp(LAST_BACKUP_STORAGE_KEY, timestamp);
+  removeStoredKey(BACKUP_REMINDER_SNOOZE_KEY);
+  notifyBackupReminderListeners();
+}
+
+export function snoozeBackupReminder(now: number = Date.now()): void {
+  writeStoredTimestamp(BACKUP_REMINDER_SNOOZE_KEY, now + BACKUP_REMINDER_SNOOZE_MS);
+  notifyBackupReminderListeners();
+}
+
+export function getBackupReminderSnapshot(): BackupReminderSnapshot {
+  const lastBackupAt = getLastBackupAt();
+  const snoozeUntil = getBackupReminderSnoozeUntil();
+  if (
+    cachedBackupReminderSnapshot.hydrated &&
+    cachedBackupReminderSnapshot.lastBackupAt === lastBackupAt &&
+    cachedBackupReminderSnapshot.snoozeUntil === snoozeUntil
+  ) {
+    return cachedBackupReminderSnapshot;
+  }
+  cachedBackupReminderSnapshot = {
+    hydrated: true,
+    lastBackupAt,
+    snoozeUntil,
+  };
+  return cachedBackupReminderSnapshot;
+}
+
+export function getBackupReminderServerSnapshot(): BackupReminderSnapshot {
+  return SERVER_BACKUP_REMINDER_SNAPSHOT;
+}
+
+export function evaluateBackupReminder(params: {
+  hasLoggedData: boolean;
+  lastBackupAt: number | null;
+  snoozeUntil: number | null;
+  now?: number;
+}): { visible: boolean; daysSinceLastBackup: number | null } {
+  const now = params.now ?? Date.now();
+  const daysSinceLastBackup =
+    params.lastBackupAt !== null
+      ? Math.max(0, Math.floor((now - params.lastBackupAt) / (24 * 60 * 60 * 1000)))
+      : null;
+
+  if (!params.hasLoggedData) {
+    return { visible: false, daysSinceLastBackup };
+  }
+
+  if (params.snoozeUntil !== null && now < params.snoozeUntil) {
+    return { visible: false, daysSinceLastBackup };
+  }
+
+  if (params.lastBackupAt === null) {
+    return { visible: true, daysSinceLastBackup: null };
+  }
+
+  return {
+    visible: now - params.lastBackupAt >= BACKUP_REMINDER_INTERVAL_MS,
+    daysSinceLastBackup,
+  };
+}
+
 export async function exportBackupJson(): Promise<string> {
   const [foodLogs, foodsCache, customRecipes, userGoals, weightLogs, pinnedFoods] = await Promise.all([
     db.foodLogs.toArray(), db.foodsCache.toArray(), db.customRecipes.toArray(),
     db.userGoals.toArray(), db.weightLogs.toArray(), db.pinnedFoods.toArray(),
   ]);
-  return JSON.stringify({
-    version: 2, exportedAt: Date.now(),
+  const exportedAt = Date.now();
+  const json = JSON.stringify({
+    version: 2, exportedAt,
     tables: { foodLogs, foodsCache, customRecipes, userGoals, weightLogs, pinnedFoods },
   } satisfies OpenCaloryBackupV2, null, 2);
+  recordBackupExportTimestamp(exportedAt);
+  return json;
 }
 
 export async function importBackupJson(rawJson: string, mode: 'replace' | 'merge'): Promise<ImportBackupResult> {
