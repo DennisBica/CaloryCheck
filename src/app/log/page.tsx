@@ -4,6 +4,7 @@ import React, { useRef } from 'react';
 import { AppShell } from '@/components/shell/app-shell';
 import { SettingsHeaderLink } from '@/components/shell/settings-header-link';
 import { MealSlotsView } from '@/components/log/meal-slots-view';
+import { QuickFavoritesBar } from '@/components/logging/quick-favorites-bar';
 import { DatePickerPopover } from '@/components/log/date-picker-popover';
 import { PageStagger, StaggerItem } from '@/components/motion/motion-primitives';
 import { useLoggerStore } from '@/stores/logger-store';
@@ -159,6 +160,11 @@ export default function LogPage() {
             <SettingsHeaderLink />
           </div>
         </header>
+        </StaggerItem>
+
+        {/* 1-Tap Quick Favorites Bar */}
+        <StaggerItem>
+          <QuickFavoritesBar />
         </StaggerItem>
 
         {/* Meal Slots View with Daily Consumed & Copy Yesterday */}

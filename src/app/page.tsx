@@ -18,6 +18,7 @@ import { MacroBentoGrid, type DayNutritionPoint } from '@/components/dashboard/m
 import { HabitsAnalyticsGrid, type LoggedDayDot } from '@/components/dashboard/habits-analytics-grid';
 import { MicronutrientPanel } from '@/components/dashboard/micronutrient-panel';
 import { BackupReminderBanner } from '@/components/dashboard/backup-reminder-banner';
+import { QuickFavoritesBar } from '@/components/logging/quick-favorites-bar';
 import { AppShell } from '@/components/shell/app-shell';
 import { SettingsHeaderLink } from '@/components/shell/settings-header-link';
 import { DatePickerPopover } from '@/components/log/date-picker-popover';
@@ -437,6 +438,8 @@ export default function HomePage() {
                   </button>
                 </div>
               </div>
+
+              <QuickFavoritesBar />
 
               <section aria-labelledby="logged-entries-heading" className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
