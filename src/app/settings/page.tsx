@@ -11,6 +11,7 @@ import { CentralDbStatusCard } from "@/components/settings/central-db-status-car
 import { FoodCatalogCard } from "@/components/settings/food-catalog-card";
 import { AppleHealthShortcutCard } from "@/components/settings/apple-health-shortcut-card";
 import { LocalOnlyCard } from "@/components/settings/local-only-card";
+import { UiPreferencesCard } from "@/components/settings/ui-preferences-card";
 import { useLocalOnlyConfig } from "@/lib/config/local-only";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
@@ -153,6 +154,15 @@ export default function SettingsPage() {
                 <ThemeSwitcher />
               </div>
             </section>
+
+            {/* Dashboard & Menu Visibility Toggles */}
+            <div
+              className={`md:col-span-2 lg:col-span-1 ${
+                activeTab === "data" ? "block" : "hidden lg:block"
+              }`}
+            >
+              <UiPreferencesCard />
+            </div>
 
             {/* Local-Only Mode & Online Food Search Toggle */}
             <div

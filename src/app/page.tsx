@@ -7,6 +7,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db, generateId } from '@/lib/db/opencalory-db';
 import { getTodayIsoDate, useLoggerStore } from '@/stores/logger-store';
 import { useLocalOnlyConfig } from '@/lib/config/local-only';
+import { useUiPreferences } from '@/lib/config/ui-preferences';
 import { DEFAULT_RDA_MICROS, resolveGoalsForDate } from '@/lib/nutrition/goals';
 import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
 import { computeAdaptiveTdee } from '@/lib/nutrition/adaptive-tdee';
@@ -94,6 +95,8 @@ export default function HomePage() {
   const setEditingEntry = useLoggerStore((s) => s.setEditingEntry);
   const showUndoToast = useLoggerStore((s) => s.showUndoToast);
   const { isLocalOnly } = useLocalOnlyConfig();
+  const { showMicronutrients, showHabitsHeatmap, showAiActions } = useUiPreferences();
+  const showAiShortcuts = !isLocalOnly && showAiActions;
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [diaryViewMode, setDiaryViewMode] = useDiaryViewMode();
@@ -365,18 +368,20 @@ export default function HomePage() {
 
         <div style={{ viewTransitionName: 'date-stage' }} className="space-y-5 sm:space-y-6">
           <div key={`bento-${activeDate}`} className={`grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 lg:gap-6 md:items-stretch ${dateSlideClass}`}>
-            <StaggerItem className="md:col-span-6 lg:col-span-5 flex">
+            <StaggerItem className={showHabitsHeatmap ? 'md:col-span-6 lg:col-span-5 flex' : 'md:col-span-12 flex'}>
               <MacroBentoGrid summary={summary} weeklyDays={weeklyDays} onSelectDate={(iso) => navigateDate(iso)} className="w-full" />
             </StaggerItem>
-            <StaggerItem className="md:col-span-6 lg:col-span-7">
-              <HabitsAnalyticsGrid summary={summary} weeklyDays={weeklyDays} thirtyDayDots={thirtyDayDots} onSelectDate={(iso) => navigateDate(iso)} />
-            </StaggerItem>
+            {showHabitsHeatmap && (
+              <StaggerItem className="md:col-span-6 lg:col-span-7">
+                <HabitsAnalyticsGrid summary={summary} weeklyDays={weeklyDays} thirtyDayDots={thirtyDayDots} onSelectDate={(iso) => navigateDate(iso)} />
+              </StaggerItem>
+            )}
           </div>
 
           <ScrollReveal className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 lg:gap-6 items-start">
-            <div className="lg:col-span-7 space-y-5 sm:space-y-6">
-              <div data-testid="dashboard-quick-tools" className={`grid gap-2.5 sm:gap-4 ${isLocalOnly ? 'grid-cols-1' : 'grid-cols-2'}`}>
-                {!isLocalOnly && (
+            <div className={`${showMicronutrients ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-5 sm:space-y-6`}>
+              <div data-testid="dashboard-quick-tools" className={`grid gap-2.5 sm:gap-4 ${showAiShortcuts ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                {showAiShortcuts && (
                   <button
                     type="button"
                     onClick={() => { triggerHaptic(8); openSheet('meal-ideas'); }}
@@ -499,18 +504,20 @@ export default function HomePage() {
               </section>
             </div>
 
-            <div className="lg:col-span-5 lg:sticky lg:top-[max(1.5rem,env(safe-area-inset-top))]">
-              <MicronutrientPanel
-                micros={summary.micros}
-                weeklyMicros={weeklyMicroSummary.micros}
-                netCarbsG={summary.netCarbsG}
-                weeklyNetCarbsG={weeklyMicroSummary.netCarbsG}
-                potassiumSodiumRatio={summary.potassiumSodiumRatio}
-                weeklyPotassiumSodiumRatio={weeklyMicroSummary.potassiumSodiumRatio}
-                todayLogs={activeLogs}
-                weeklyLogs={weeklyLogs}
-              />
-            </div>
+            {showMicronutrients && (
+              <div className="lg:col-span-5 lg:sticky lg:top-[max(1.5rem,env(safe-area-inset-top))]">
+                <MicronutrientPanel
+                  micros={summary.micros}
+                  weeklyMicros={weeklyMicroSummary.micros}
+                  netCarbsG={summary.netCarbsG}
+                  weeklyNetCarbsG={weeklyMicroSummary.netCarbsG}
+                  potassiumSodiumRatio={summary.potassiumSodiumRatio}
+                  weeklyPotassiumSodiumRatio={weeklyMicroSummary.potassiumSodiumRatio}
+                  todayLogs={activeLogs}
+                  weeklyLogs={weeklyLogs}
+                />
+              </div>
+            )}
           </ScrollReveal>
         </div>
       </PageStagger>

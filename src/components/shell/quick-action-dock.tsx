@@ -20,6 +20,7 @@ import {
 import { MotionModalOverlay } from "@/components/motion/motion-primitives";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 import { useLocalOnlyConfig } from "@/lib/config/local-only";
+import { useUiPreferences } from "@/lib/config/ui-preferences";
 
 export type QuickActionType =
   | "ai-scan"
@@ -82,7 +83,9 @@ export function QuickActionDock({
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const isTest = isTestEnvironment();
   const { isLocalOnly } = useLocalOnlyConfig();
-  const visibleItems = isLocalOnly
+  const { showAiActions } = useUiPreferences();
+  const hideAiScan = isLocalOnly || !showAiActions;
+  const visibleItems = hideAiScan
     ? ACTION_ITEMS.filter((item) => item.id !== "ai-scan")
     : ACTION_ITEMS;
   useFocusTrap(sheetRef, open);

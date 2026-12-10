@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useLoggerStore } from "@/stores/logger-store";
 import { useLocalOnlyConfig } from "@/lib/config/local-only";
+import { useUiPreferences } from "@/lib/config/ui-preferences";
 import {
   EASE_EXPRESSIVE,
   SPRING_PILL,
@@ -50,6 +51,8 @@ export function BottomNav({ onOpenQuickActions, onDirectAction }: BottomNavProps
   const pathname = usePathname() ?? "/";
   const setCommandPaletteOpen = useLoggerStore((s) => s.setCommandPaletteOpen);
   const { isLocalOnly } = useLocalOnlyConfig();
+  const { showAiActions } = useUiPreferences();
+  const showAiScan = !isLocalOnly && showAiActions;
 
   const showQuickSearchBar =
     Boolean(onDirectAction) &&
@@ -124,7 +127,7 @@ export function BottomNav({ onOpenQuickActions, onDirectAction }: BottomNavProps
                     Barcode
                   </span>
                 </button>
-                {!isLocalOnly && (
+                {showAiScan && (
                   <button
                     type="button"
                     onClick={() => {
