@@ -9,12 +9,18 @@ import type {
 } from '@/types/nutrition';
 
 export interface FoodSourceBadge {
-  label: 'Verified' | 'Regional' | 'Branded' | 'Custom';
+  label: 'Verified' | 'Regional' | 'Branded' | 'Custom' | 'SLV';
   toneClass: string;
   showGlobe?: boolean;
 }
 
 export function getFoodSourceBadge(food: FoodItem): FoodSourceBadge {
+  if (food.id.startsWith('slv:') || food.brand === 'Livsmedelsverket') {
+    return {
+      label: 'SLV',
+      toneClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+    };
+  }
   if (food.source === 'custom_food' || food.source === 'custom_barcode') {
     return {
       label: 'Custom',

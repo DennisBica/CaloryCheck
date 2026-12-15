@@ -38,6 +38,9 @@ import { resolveDefaultFoodSelection } from './food-search/food-search-utils';
 import type { CustomRecipe, FoodItem, FoodLogEntry, FoodServingOption, PinnedFood } from '@/types/nutrition';
 
 const onlineQueryCache = new Map<string, FoodItem[]>();
+const slvQueryCache = new Map<string, FoodItem[]>();
+const SLV_SEARCH_DEBOUNCE_MS = 300;
+const SWEDISH_CHAR_PATTERN = /[åäöÅÄÖ]/;
 const EMPTY_LEGACY_FOODS_MAP = new Map<string, FoodItem>();
 const EMPTY_LEGACY_ALIAS_MAP = new Map<string, string>();
 const MAX_HISTORY_LOGS = 500;
@@ -50,6 +53,7 @@ const HISTORY_TABS = [
 
 export function clearOnlineSearchCache(): void {
   onlineQueryCache.clear();
+  slvQueryCache.clear();
 }
 
 export interface FoodSearchDrawerProps {
@@ -126,7 +130,13 @@ function FoodSearchContent({
     const initKey = (searchInitialQuery || '').trim().toLowerCase();
     return initKey ? (onlineQueryCache.get(initKey) ?? []) : [];
   });
+  const [slvResults, setSlvResults] = useState<FoodItem[]>(() => {
+    if (!isOnlineFoodSearchAllowed()) return [];
+    const initKey = (searchInitialQuery || '').trim().toLowerCase();
+    return initKey ? (slvQueryCache.get(initKey) ?? []) : [];
+  });
   const [isOnlineLoading, setIsOnlineLoading] = useState(false);
+  const [isSlvLoading, setIsSlvLoading] = useState(false);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -143,6 +153,7 @@ function FoodSearchContent({
   const isMountedRef = useRef(true);
   const catalogAbortRef = useRef<AbortController | null>(null);
   const onlineAbortRef = useRef<AbortController | null>(null);
+  const slvAbortRef = useRef<AbortController | null>(null);
   const resultsContainerRef = useRef<HTMLDivElement | null>(null);
   const savedScrollTopRef = useRef(0);
   const lastNormalizedQueryRef = useRef((searchInitialQuery || '').trim().toLowerCase());
@@ -173,6 +184,7 @@ function FoodSearchContent({
       unsubscribe();
       catalogAbortRef.current?.abort();
       onlineAbortRef.current?.abort();
+      slvAbortRef.current?.abort();
     };
   }, []);
 
@@ -245,11 +257,47 @@ function FoodSearchContent({
     }
   }, []);
 
+  const runSlvSearch = useCallback(async (trimmedQuery: string, normKey: string) => {
+    if (
+      !trimmedQuery ||
+      !normKey ||
+      !isOnlineFoodSearchAllowed() ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+    slvAbortRef.current?.abort();
+    const ac = new AbortController();
+    slvAbortRef.current = ac;
+    setIsSlvLoading(true);
+
+    try {
+      const params = new URLSearchParams({ q: trimmedQuery, limit: '10' });
+      const res = await fetch(`/api/slv/search?${params.toString()}`, { signal: ac.signal });
+      if (ac.signal.aborted || !isMountedRef.current) return;
+      if (!res.ok) {
+        setIsSlvLoading(false);
+        return;
+      }
+      const data = (await res.json()) as { items?: FoodItem[] };
+      if (ac.signal.aborted || !isMountedRef.current) return;
+      const items = Array.isArray(data?.items) ? data.items : [];
+      slvQueryCache.set(normKey, items);
+      setSlvResults(items);
+      setIsSlvLoading(false);
+    } catch {
+      if (ac.signal.aborted || !isMountedRef.current) return;
+      // Silent fallback to local/offline search results without blocking the UI
+      setIsSlvLoading(false);
+    }
+  }, []);
+
   const handleQueryChange = (val: string) => {
     setQuery(val);
     setHighlightedIndex(-1);
     if (!val && searchInitialQuery) setSearchInitialQuery('');
     onlineAbortRef.current?.abort();
+    slvAbortRef.current?.abort();
 
     const normKey = val.trim().toLowerCase();
     if (normKey !== lastNormalizedQueryRef.current) {
@@ -261,13 +309,18 @@ function FoodSearchContent({
       setCatalogResults([]);
       setCatalogSettledQuery('');
       setOnlineResults([]);
+      setSlvResults([]);
       setIsOnlineLoading(false);
+      setIsSlvLoading(false);
       setOnlineError(null);
       return;
     }
     const cachedHit = onlineSearchEnabled ? onlineQueryCache.get(normKey) : undefined;
+    const cachedSlvHit = onlineSearchEnabled ? slvQueryCache.get(normKey) : undefined;
     setOnlineResults(cachedHit ?? []);
+    setSlvResults(cachedSlvHit ?? []);
     setIsOnlineLoading(false);
+    setIsSlvLoading(false);
     setOnlineError(null);
   };
 
@@ -342,6 +395,49 @@ function FoodSearchContent({
     };
   }, [query, catalogSettledQuery, localMergedFoods.length, onlineSearchEnabled, runOnlineSearch]);
 
+  const effectiveSlvDebounceMs = searchDebounceMs ?? (isTestEnvironment() ? 0 : SLV_SEARCH_DEBOUNCE_MS);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    const normKey = trimmed.toLowerCase();
+    const hasSwedishChars = SWEDISH_CHAR_PATTERN.test(trimmed);
+    if (
+      trimmed.length < 2 ||
+      !onlineSearchEnabled ||
+      catalogSettledQuery !== normKey ||
+      slvQueryCache.has(normKey) ||
+      (!hasSwedishChars && localMergedFoods.length >= 5) ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+
+    if (effectiveSlvDebounceMs <= 0) {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (!cancelled) void runSlvSearch(trimmed, normKey);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timerId = window.setTimeout(() => {
+      void runSlvSearch(trimmed, normKey);
+    }, effectiveSlvDebounceMs);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [
+    query,
+    catalogSettledQuery,
+    localMergedFoods.length,
+    onlineSearchEnabled,
+    effectiveSlvDebounceMs,
+    runSlvSearch,
+  ]);
+
   const historyFoodsById = useMemo(() => {
     const map = new Map<string, FoodItem>();
     for (const item of cachedFoods) map.set(item.id, item);
@@ -404,7 +500,11 @@ function FoodSearchContent({
 
     const matchingRecipes = searchCustomRecipes(customRecipes, trimmed, 12);
     const combinedFoods = deduplicateSearchResults(
-      [...localMergedFoods, ...(onlineSearchEnabled ? onlineResults : [])],
+      [
+        ...localMergedFoods,
+        ...(onlineSearchEnabled ? slvResults : []),
+        ...(onlineSearchEnabled ? onlineResults : []),
+      ],
       legacyAliasMap
     ).slice(0, 48);
 
@@ -414,7 +514,7 @@ function FoodSearchContent({
     ];
   }, [
     query, activeTab, frequentEntries, pinnedEntries, recentEntries, cachedFoods,
-    customRecipes, localMergedFoods, onlineResults, onlineSearchEnabled, legacyAliasMap, lastPortionMap,
+    customRecipes, localMergedFoods, slvResults, onlineResults, onlineSearchEnabled, legacyAliasMap, lastPortionMap,
   ]);
 
   const servingOptions = useMemo(() => (selectedFood ? getServingOptionsForFood(selectedFood) : []), [selectedFood]);
@@ -828,12 +928,16 @@ function FoodSearchContent({
               </div>
             )}
 
-            {onlineSearchEnabled && trimmedQuery && (isOnlineLoading || onlineError) && (
+            {onlineSearchEnabled && trimmedQuery && (isOnlineLoading || isSlvLoading || onlineError) && (
               <div className="flex items-center gap-1.5 px-1 text-[11px]">
-                {isOnlineLoading ? (
+                {isOnlineLoading || isSlvLoading ? (
                   <>
                     <Loader2 className="w-3 h-3 animate-spin text-[var(--macro-calories)] shrink-0" aria-hidden="true" />
-                    <span className="text-muted-foreground">Searching online food databases...</span>
+                    <span className="text-muted-foreground">
+                      {isSlvLoading && !isOnlineLoading
+                        ? 'Searching Livsmedelsverket...'
+                        : 'Searching online food databases...'}
+                    </span>
                   </>
                 ) : (
                   <div className="flex items-center justify-between gap-2 w-full">
@@ -889,7 +993,7 @@ function FoodSearchContent({
                     </div>
                   )}
                 </>
-              ) : isOnlineLoading || isCatalogPending ? (
+              ) : isOnlineLoading || isSlvLoading || isCatalogPending ? (
                 <FoodRowSkeleton count={4} />
               ) : (
                 <div className="py-10 text-center text-muted-foreground text-xs flex flex-col items-center gap-2.5">
